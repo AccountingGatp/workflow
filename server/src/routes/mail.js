@@ -1,8 +1,10 @@
+import { randomUUID } from 'node:crypto';
+import { isObjectIdOrHexString } from 'mongoose';
 import { Router } from 'express';
 import jwt from 'jsonwebtoken';
 import { Client, ClientAssignment, Task, User } from '../models/index.js';
-import { MailAccount, MailMessage, MailReply, MailThread } from '../models/mail.js';
-import { ah, HttpError, JWT_SECRET, requireAuth, requireRole } from '../middleware/auth.js';
+import { MailAccount, MailConnect, MailMessage, MailReply, MailThread } from '../models/mail.js';
+import { ah, HttpError, JWT_SECRET, enforceWorkReadOnly, requireAuth, requireRole } from '../middleware/auth.js';
 import {
   audit, canManageClient, canSeeClient, isSuper, ledTeamIds, managedClientIds, visibleClientIds,
 } from '../services/access.js';
@@ -15,13 +17,39 @@ const clientUrl = () => process.env.CLIENT_URL || 'http://localhost:5173';
 
 /* ---------- Access rules for mail ---------- */
 
-/** Tagged mail follows client access. Untagged mail: only the Owner and the inbox team's TL. */
+function sharedAccounts(user) {
+  return { $or: [{ accessMode: 'all' }, { accessMode: 'people', accessPeople: user._id }] };
+}
+
 async function threadScope(user) {
   if (isSuper(user)) return {};
-  const visible = await visibleClientIds(user);
-  const led = await ledTeamIds(user);
-  const accounts = led.length ? (await MailAccount.find({ team: { $in: led } }).select('_id')).map((a) => a._id) : [];
-  return { $or: [{ client: { $in: visible } }, { client: null, account: { $in: accounts } }] };
+  const [visible, led, shared] = await Promise.all([
+    visibleClientIds(user), ledTeamIds(user), MailAccount.distinct('_id', sharedAccounts(user)),
+  ]);
+  const tagged = visible === null ? { client: { $ne: null } } : { client: { $in: visible.filter(Boolean) } };
+  const clauses = [{ account: { $in: shared }, $or: [{ client: null }, tagged] }];
+  if (user.role !== 'hr') {
+    const legacy = { accessMode: null };
+    const [legacyIds, legacyLed] = await Promise.all([
+      MailAccount.distinct('_id', legacy),
+      led.length ? MailAccount.distinct('_id', { ...legacy, team: { $in: led } }) : [],
+    ]);
+    clauses.push({ account: { $in: legacyIds }, ...tagged }, { account: { $in: legacyLed }, client: null });
+  }
+  return { $or: clauses };
+}
+
+async function readInboxAccess(body) {
+  const { accessMode, accessPeople } = body || {};
+  if (!['private', 'people', 'all'].includes(accessMode)) throw new HttpError(400, 'Choose who can access the inbox');
+  if (accessMode !== 'people') return { accessMode, accessPeople: [] };
+  if (!Array.isArray(accessPeople) || !accessPeople.length || accessPeople.some((id) => typeof id !== 'string' || !isObjectIdOrHexString(id))) {
+    throw new HttpError(400, 'Choose at least one person');
+  }
+  const ids = [...new Set(accessPeople.map((id) => id.toLowerCase()))];
+  const active = await User.countDocuments({ _id: { $in: ids }, active: true, deletedAt: null });
+  if (active !== ids.length) throw new HttpError(400, 'Choose active Workflow accounts');
+  return { accessMode, accessPeople: ids };
 }
 
 async function loadThread(user, id) {
@@ -42,14 +70,21 @@ mailPublic.get('/mail/oauth/callback', ah(async (req, res) => {
     if (state.purpose !== 'mail-connect') throw new Error('Bad state');
     const actor = await User.findById(state.sub);
     if (!actor || !actor.active || !isSuper(actor)) throw new Error('Not allowed');
+    const selection = state.request && await MailConnect.findOneAndDelete({
+      _id: state.request, actor: actor._id, expiresAt: { $gt: new Date() },
+    }).lean();
+    if (state.request && !selection) throw new Error('Inbox connection expired');
     const tokens = await exchangeCode(String(req.query.code));
     if (!tokens.refresh_token) return back({ error: 'Google did not allow offline access. Try connecting again.' });
     const { emailAddress } = await getProfile(tokens.access_token);
     const account = await MailAccount.findOneAndUpdate(
       { email: emailAddress.toLowerCase() },
       {
-        refreshToken: encrypt(tokens.refresh_token), status: 'active', lastError: null, connectedBy: actor._id,
-        ...(state.team ? { team: state.team } : {}),
+        $set: {
+          refreshToken: encrypt(tokens.refresh_token), status: 'active', lastError: null, connectedBy: actor._id,
+          ...(selection && { accessMode: selection.accessMode, accessPeople: selection.accessPeople }),
+        },
+        ...(selection ? { $unset: { team: 1 } } : { $setOnInsert: { accessMode: 'private' } }),
       },
       { upsert: true, new: true },
     );
@@ -62,27 +97,33 @@ mailPublic.get('/mail/oauth/callback', ah(async (req, res) => {
   }
 }));
 
-r.use('/mail', requireAuth, (req, res, next) => {
-  if (req.user.role === 'hr') return res.status(403).json({ error: 'Mail access denied' });
-  next();
-});
+r.use('/mail', requireAuth, enforceWorkReadOnly);
 
 r.get('/mail/accounts', requireRole('super_admin', 'manager', 'admin'), ah(async (req, res) => {
   const led = await ledTeamIds(req.user);
-  const filter = led === null ? {} : { team: { $in: led } };
-  const accounts = await MailAccount.find(filter).sort({ email: 1 }).populate('team', 'name color').lean();
+  const filter = led === null ? {} : { $or: [sharedAccounts(req.user), { accessMode: null, team: { $in: led } }] };
+  const accounts = await MailAccount.find(filter).select(led === null ? '' : '-accessPeople').sort({ email: 1 }).lean();
   res.json({ configured: gmailConfigured(), accounts });
 }));
 
 r.post('/mail/accounts/connect', requireRole('super_admin'), ah(async (req, res) => {
   if (!gmailConfigured()) throw new HttpError(400, 'Google is not set up yet. Add GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET and MAIL_TOKEN_KEY to server/.env.');
-  const state = jwt.sign({ sub: String(req.user._id), purpose: 'mail-connect', team: req.body?.team || undefined }, JWT_SECRET, { expiresIn: '10m' });
+  let request;
+  if (req.body?.accessMode !== undefined) {
+    const access = await readInboxAccess(req.body);
+    request = randomUUID();
+    await MailConnect.create({ _id: request, actor: req.user._id, ...access, expiresAt: new Date(Date.now() + 600000) });
+  }
+  const state = jwt.sign({ sub: String(req.user._id), purpose: 'mail-connect', request }, JWT_SECRET, { expiresIn: '10m' });
   res.json({ url: authUrl(state) });
 }));
 
 r.patch('/mail/accounts/:id', requireRole('super_admin'), ah(async (req, res) => {
-  const account = await MailAccount.findByIdAndUpdate(req.params.id, { team: req.body?.team || null }, { new: true });
+  const access = await readInboxAccess(req.body);
+  const account = await MailAccount.findByIdAndUpdate(req.params.id, { $set: access, $unset: { team: 1 } }, { new: true });
   if (!account) throw new HttpError(404, 'Inbox not found');
+  await audit(req.user, 'mail.access', { entity: 'MailAccount', entityId: account._id,
+    summary: `Updated access for ${account.email} (${access.accessMode})` });
   res.json(account);
 }));
 
@@ -133,7 +174,7 @@ r.get('/mail/threads/:id', ah(async (req, res) => {
       .populate('author', 'name').populate('reviewedBy', 'name').lean(),
     Task.find({ mailThread: base._id }).select('title status dueDate').lean(),
   ]);
-  const canReview = base.client ? await canManageClient(req.user, base.client) : false;
+  const canReview = base.client && req.user.role !== 'hr' ? await canManageClient(req.user, base.client) : false;
   res.json({
     ...thread, messages, replies, tasks, canReview,
     replyTo: replyTarget(messages, thread.account?.email),
@@ -229,7 +270,7 @@ r.post('/mail/threads/:id/replies', ah(async (req, res) => {
   const body = String(req.body?.body || '').trim();
   if (!body) throw new HttpError(400, 'Write your reply first');
   const account = await MailAccount.findById(thread.account);
-  if (account.status === 'disconnected') throw new HttpError(400, 'This inbox is disconnected');
+  if (!account || account.status === 'disconnected') throw new HttpError(400, 'This inbox is disconnected');
   const messages = await MailMessage.find({ thread: thread._id }).sort({ date: 1 }).lean();
   const to = replyTarget(messages, account.email);
   if (!to) throw new HttpError(400, 'Could not work out who to reply to');
@@ -244,15 +285,19 @@ r.post('/mail/threads/:id/replies', ah(async (req, res) => {
 }));
 
 r.get('/mail/reviews', ah(async (req, res) => {
+  if (req.user.role === 'hr') return res.json([]);
   const managed = await managedClientIds(req.user);
   const filter = { status: { $in: ['pending', 'failed'] }, ...(managed === null ? {} : { client: { $in: managed } }) };
-  res.json(await MailReply.find(filter).sort({ createdAt: 1 })
+  const threadIds = await MailReply.distinct('thread', filter);
+  const allowed = await MailThread.distinct('_id', { $and: [{ _id: { $in: threadIds } }, await threadScope(req.user)] });
+  res.json(await MailReply.find({ ...filter, thread: { $in: allowed } }).sort({ createdAt: 1 })
     .populate('author', 'name').populate('client', 'name').populate('thread', 'subject').lean());
 }));
 
 async function loadForReview(user, id) {
   const reply = await MailReply.findById(id);
   if (!reply) throw new HttpError(404, 'Reply not found');
+  await loadThread(user, reply.thread);
   if (!(await canManageClient(user, reply.client))) throw new HttpError(403, 'Only this client’s TL or the Owner can review replies');
   return reply;
 }
@@ -287,8 +332,11 @@ r.post('/mail/replies/:id/send-back', ah(async (req, res) => {
 r.patch('/mail/replies/:id', ah(async (req, res) => {
   const body = String(req.body?.body || '').trim();
   if (!body) throw new HttpError(400, 'Write your reply first');
+  const reply = await MailReply.findOne({ _id: req.params.id, author: req.user._id, status: 'sent_back' }).select('thread');
+  if (!reply) throw new HttpError(404, 'Reply not found or not waiting for your changes');
+  await loadThread(req.user, reply.thread);
   const updated = await MailReply.findOneAndUpdate(
-    { _id: req.params.id, author: req.user._id, status: 'sent_back' },
+    { _id: reply._id, author: req.user._id, status: 'sent_back' },
     { body, status: 'pending', $unset: { reviewNote: 1, reviewedBy: 1, reviewedAt: 1 } }, { new: true },
   );
   if (!updated) throw new HttpError(404, 'Reply not found or not waiting for your changes');
