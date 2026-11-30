@@ -14,7 +14,7 @@ import { McpConnections, McpConsent } from './pages/mcp-connections.jsx';
 import { MyWork, Overview } from './pages/work.jsx';
 import { Clients, ClientDetail } from './pages/clients.jsx';
 import { ClientProjects } from './pages/projects.jsx';
-import { People, Recurring, Access, Audit, Login } from './pages/org.jsx';
+import { Teams, People, Recurring, Access, Audit, Login } from './pages/org.jsx';
 import { Skeleton } from './ui.jsx';
 
 const Mail = lazy(() => import('./pages/mail.jsx').then(({ Mail }) => ({ default: Mail })));
@@ -57,7 +57,7 @@ function WorkflowRoutes({ can }) {
           <Route path="clients/:id/projects/:projectId" element={<ClientProjects />} />
           <Route path="mail" element={mail.loading ? <Skeleton /> : guard(mailEnabled, <Suspense fallback={<Skeleton />}><Mail /></Suspense>)} />
           <Route path="mail/inboxes" element={mail.loading ? <Skeleton /> : guard(can.manage && mailEnabled, <Suspense fallback={<Skeleton />}><MailInboxes /></Suspense>)} />
-          <Route path="teams" element={<Navigate to="/clients" replace />} />
+          <Route path="teams" element={guard(can.manage, <Teams />)} />
           <Route path="recurring" element={guard(can.manage || can.hr, <Recurring />)} />
           <Route path="people" element={guard(can.super || can.hr, <People />)} />
           <Route path="mcp-connect" element={guard(can.manage, <McpConsent />)} />

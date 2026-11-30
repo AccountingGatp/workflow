@@ -11,7 +11,7 @@ import { TaskForm } from '../tasks.jsx';
 
 export function Teams() {
   const { can, user } = useAuth();
-  const { data, loading, reload } = useApi('/teams');
+  const { data, loading, error, reload } = useApi('/teams');
   const users = useApi('/users');
   const toast = useToast();
   const [adding, setAdding] = useState(null);
@@ -25,14 +25,18 @@ export function Teams() {
     if (!confirm(`Remove ${m.name} from ${team.name}? Their other teams and client access are not affected.`)) return;
     try { await api(`/teams/${team._id}/members/${m._id}`, { method: 'DELETE' }); toast(`${m.name} removed from ${team.name}`); reload(); } catch (e) { toast(e.message); }
   };
-  const visible = can.super ? data : data?.filter((t) => t.canManage || t.members.some((m) => m._id === user._id));
+  const teams = data || [];
+  const visible = can.super ? teams : teams.filter((t) => t.canManage || t.members.some((m) => m._id === user._id));
 
   return (
     <>
       <PageHead title="Teams" subtitle="Each team is run by one TL / manager. The TL manages the team’s clients and assigns its work.">
         {can.super && <button className="btn btn-primary" onClick={() => setCreating(true)}><Plus size={18} />New team</button>}
       </PageHead>
-      {loading && !data ? <div className="card"><Skeleton /></div> : (
+      <ErrorBox error={error || users.error} />
+      {loading && !data ? <div className="card"><Skeleton /></div> : !error && (!visible.length ? (
+        <div className="card"><Empty icon={Users} title={can.super ? 'No teams yet' : 'No teams assigned'} /></div>
+      ) : (
         <div className="grid grid-3">
           {visible.map((t) => (
             <div key={t._id} className="card" style={{ overflow: 'hidden' }}>
@@ -59,7 +63,7 @@ export function Teams() {
             </div>
           ))}
         </div>
-      )}
+      ))}
       {adding && <AddMember team={adding} users={users.data || []} onClose={() => setAdding(null)} onSaved={reload} />}
       {creating && <TeamForm users={users.data || []} onClose={() => setCreating(false)} onSaved={reload} />}
       {editing && <TeamForm team={editing} users={users.data || []} onClose={() => setEditing(null)} onSaved={reload} />}
