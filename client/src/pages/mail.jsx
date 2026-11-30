@@ -271,7 +271,7 @@ export function MailInboxes() {
   const toast = useToast();
   const [params] = useSearchParams();
   const [form, setForm] = useState(null);
-  const notice = params.get('connected') ? `Connected ${params.get('connected')}. Email is being read now.` : null;
+  const notice = params.get('connected') ? `Connected ${params.get('connected')}. The next inbox check is scheduled.` : null;
 
   const call = async (fn, done) => { try { const result = await fn(); if (done) toast(typeof done === 'function' ? done(result) : done); reload(); } catch (e) { toast(e.message); } };
   return (
@@ -299,6 +299,7 @@ export function MailInboxes() {
                 <td className="small muted">{a.lastSyncAt ? fmtTime(a.lastSyncAt) : 'Not yet'}</td>
                 <td style={{ textAlign: 'right' }}>{can.super && a.status !== 'disconnected' && <div className="row" style={{ justifyContent: 'flex-end' }}>
                   <button className="btn btn-outline btn-sm" onClick={() => call(() => api(`/mail/accounts/${a._id}/sync`, { method: 'POST' }), (result) => result.rateLimited ? 'Gmail paused the sync. Workflow will retry automatically.' :
+                    result.timedOut ? 'Gmail is responding slowly. Workflow will retry automatically.' :
                     result.skipped ? 'The next inbox check is already scheduled.' : result.partial ? 'Some mail imported. Workflow will continue automatically.' : 'Inbox checked')}><RefreshCw size={14} />Check now</button>
                   <button className="btn btn-danger btn-sm" onClick={() => call(() => api(`/mail/accounts/${a._id}`, { method: 'DELETE' }), 'Disconnected')}>Disconnect</button>
                 </div>}</td>
