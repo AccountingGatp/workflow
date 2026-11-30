@@ -36,10 +36,16 @@ const dailyWorkApi = createApi({
               const submission = report.submissions[index];
               if (!submission || submission.version > data.version) return;
               submission.version = data.version;
+              submission.awaitingSlack = data.awaitingSlack;
+              if (status === 'complete' && data.awaitingSlack) {
+                report.submissions.splice(index, 1);
+                return;
+              }
               const entryIndex = submission.entries.findIndex((item) => item._id === entryId);
               const entry = submission.entries[entryIndex];
               if (!entry) return;
-              if (status && data.entry.status !== status) {
+              const effectiveStatus = data.awaitingSlack ? 'incomplete' : data.entry.status;
+              if (status && effectiveStatus !== status) {
                 submission.entries.splice(entryIndex, 1);
                 if (!submission.entries.length) report.submissions.splice(index, 1);
                 return;

@@ -15,12 +15,11 @@ const totalHours = (rows) => hours(rows.reduce((sum, item) => {
   return Number.isFinite(value) && value > 0 ? sum + value : sum;
 }, 0));
 const deliveryLabel = {
-  sent: 'Saved and sent to Slack.',
-  pending: 'Saved. Slack delivery is queued.',
-  sending: 'Saved. Slack delivery is in progress.',
-  failed: 'Saved. Slack delivery will retry.',
-  uncertain: 'Saved. Slack delivery could not be confirmed.',
-  skipped: 'Tasks saved.',
+  sent: 'Submitted to Slack.',
+  pending: 'Waiting to send to Slack.',
+  sending: 'Sending to Slack…',
+  failed: 'Slack delivery failed. Workflow will retry.',
+  uncertain: 'Slack delivery could not be confirmed.',
 };
 
 function DateField({ value, onChange, label = 'Work date' }) {
@@ -134,6 +133,7 @@ function EntryEditor({ date, data }) {
   const limit = data.entryLimit || 40;
   const atLimit = rows.length >= limit;
   const pendingCount = rows.filter((row) => !row.collapsed).length;
+  const remindToSend = data.slackEnabled && rows.length > 0 && (pendingCount > 0 || submission?.awaitingSlack);
   const originalById = new Map(submission?.entries.map((entry) => [entry._id, entry]));
   const selected = data.projects.find((item) => item._id === project);
   const update = (key, patch) => setRows((old) => old.map((row) => row.key === key ? { ...row, ...patch } : row));
@@ -233,6 +233,26 @@ function EntryEditor({ date, data }) {
     return () => window.removeEventListener('focus', refreshAvailability);
   }, [refreshAvailability]);
 
+  useEffect(() => {
+    if (!['pending', 'sending', 'failed'].includes(submission?.delivery)) return;
+    let stopped = false;
+    const check = async () => {
+      if (inFlight.current || document.hidden) return;
+      try {
+        const { submission: latest } = await api(`${root}/day/${date}`);
+        if (stopped || inFlight.current || !latest) return;
+        setSubmission((current) => latest.version >= current.version ? latest : current);
+      } catch { /* Check again on the next interval. */ }
+    };
+    const timer = window.setInterval(check, 15000);
+    window.addEventListener('focus', check);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', check);
+    };
+  }, [date, submission?.delivery]);
+
   async function saveRows(changes, { remove = false, suggested = false, all = false } = {}) {
     const first = changes[0];
     if (!first || inFlight.current) return;
@@ -267,7 +287,7 @@ function EntryEditor({ date, data }) {
           const current = suggested ? [...old, first] : old;
           return current.map((row) => saved.get(row.key) ? savedRow(saved.get(row.key), row.key) : row);
         });
-        if (all || suggested) toast(all ? 'Tasks saved.' : 'Task saved.');
+        if (all || suggested) toast(all ? 'Drafts updated.' : 'Draft updated.');
       }
       void refreshAvailability();
     } catch (error) {
@@ -384,15 +404,15 @@ function EntryEditor({ date, data }) {
             <Badge cls="b-primary">{date === today() ? 'Today’s total' : 'Total'} <span className="mono">{totalHours(rows)} h</span></Badge>
           </output>
           {pendingCount > 1 && <button type="button" className="btn btn-outline btn-sm" disabled={!!busy} onClick={saveAll}>
-            {busy === 'all' ? 'Saving…' : `Save all (${pendingCount})`}
+            {busy === 'all' ? 'Saving…' : `Keep drafts (${pendingCount})`}
           </button>}
           <div className="stack" style={{ gap: 2 }}>
             <button type="button" className="btn btn-primary btn-sm" onClick={sendToSlack}
-              aria-describedby={data.slackEnabled ? undefined : 'daily-slack-setup'}
+              aria-describedby={!data.slackEnabled ? 'daily-slack-setup' : remindToSend ? 'daily-slack-reminder' : undefined}
               disabled={!data.slackEnabled || !!busy || rows.some((row) => !row.collapsed) ||
                 (!submission?.entries.length && !submission?.slackPosted) ||
                 ['sending', 'pending', 'uncertain'].includes(submission?.delivery) ||
-                (submission?.delivery === 'sent' && !submission.canSendToNewSlackChannel)}>
+                (submission?.delivery === 'sent' && !submission.awaitingSlack && !submission.canSendToNewSlackChannel)}>
               <Send size={16} />{busy === 'slack' ? 'Sending…' :
                 submission?.canSendToNewSlackChannel ? 'Send to new Slack channel' : 'Send to Slack'}
             </button>
@@ -400,6 +420,9 @@ function EntryEditor({ date, data }) {
           </div>
         </div>
       </div>
+      {remindToSend && <p id="daily-slack-reminder" className="daily-editor-feedback small muted">
+        Send to Slack or your work stays on the Incomplete list.
+      </p>}
       {atLimit && <div className="daily-editor-feedback small muted" role="status">Daily limit reached. Remove a task to add another.</div>}
       {(error || (submission?.delivery && submission.delivery !== 'skipped')) && <div className="daily-editor-feedback stack">
         <ErrorBox error={error} />
@@ -489,8 +512,8 @@ function EntryEditor({ date, data }) {
                     newEntry.current = row.key;
                     setRows((old) => old.map((item) => item.key === row.key ? savedRow(original, row.key) : item));
                   }}>Cancel</button>}
-                  <button type="submit" className="btn btn-primary btn-sm" aria-label={`Save ${row.title || 'task'}`}>
-                    {busy === row.key ? 'Saving…' : 'Save task'}
+                  <button type="submit" className="btn btn-primary btn-sm" aria-label={`Keep ${row.title || 'task'} as draft`}>
+                    {busy === row.key ? 'Saving draft…' : 'Keep draft'}
                   </button>
                 </div>
               </fieldset>
@@ -503,6 +526,7 @@ function EntryEditor({ date, data }) {
 }
 
 function StatusBadge({ entry }) {
+  if (entry.submission.awaitingSlack) return <Badge cls="b-warning">Awaiting Slack</Badge>;
   const label = entry.status === 'complete' ? 'Completed' : 'Incomplete';
   return <Badge cls={entry.status === 'complete' ? 'b-success' : 'b-warning'}>{label}</Badge>;
 }
@@ -518,12 +542,13 @@ function TaskStatusActions({ entry }) {
   async function save(status) {
     setError(null);
     try {
-      await saveStatus({
+      const result = await saveStatus({
         date: submission.date, memberId: submission.memberId, entryId: entry._id,
         status, reason: showReason ? reason : undefined, version: submission.version,
       }).unwrap();
       setShowReason(false);
-      toast(status === 'complete' ? 'Task completed.' : 'Task marked incomplete.');
+      toast(result.awaitingSlack ? 'Status updated. Send the day to Slack to submit it.' :
+        status === 'complete' ? 'Task completed.' : 'Task marked incomplete.');
     } catch (error) {
       setError(error);
     }
@@ -598,7 +623,8 @@ function IncompleteByEmployee({ entries }) {
         <Avatar name={memberName} size="sm" />
         <strong>{memberName}</strong>
         <span className="spacer" />
-        <Badge cls="b-warning">{tasks.length} incomplete</Badge>
+        {tasks.some((entry) => entry.submission.awaitingSlack) && <Badge cls="b-warning">Awaiting Slack</Badge>}
+        <Badge>{tasks.length} {tasks.length === 1 ? 'task' : 'tasks'}</Badge>
         <ChevronDown size={16} aria-hidden="true" />
       </summary>
       <TaskStatusTable entries={tasks} showMember={false} />
@@ -697,7 +723,7 @@ function DailyReports({ tab, date, setDate, openEntry, me, fixedProjectId }) {
         <div className="daily-metrics">
           <div className="card daily-card"><span>Logged hours</span><strong>{totalHours(entries)}</strong></div>
           <div className="card daily-card"><span>Tasks</span><strong>{entries.length}</strong></div>
-          <div className="card daily-card"><span>Completed tasks</span><strong>{entries.filter((entry) => entry.status === 'complete').length}</strong></div>
+          <div className="card daily-card"><span>Completed tasks</span><strong>{entries.filter((entry) => entry.status === 'complete' && !entry.submission.awaitingSlack).length}</strong></div>
         </div>
         <div className="card table-wrap"><table className="table"><thead><tr><th>Project</th><th>Tasks</th><th>Hours</th></tr></thead>
           <tbody>{Array.from(projects, ([id, group]) => <tr key={id}><td>{group.name}</td><td>{group.count}</td><td>{hours(group.hours)}</td></tr>)}</tbody></table></div>

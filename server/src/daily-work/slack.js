@@ -3,6 +3,13 @@ import { slackUserIdPattern, User } from '../models/index.js';
 import { loadEntryAutomation, entryAutomationCode } from '../services/task-automation.js';
 
 export const slackConfigured = () => !!(process.env.DAILY_WORK_SLACK_TOKEN && process.env.DAILY_WORK_SLACK_CHANNEL);
+export const slackConfirmed = ({ delivery, slackTs }) => delivery === 'sent' && Boolean(slackTs);
+export function firstSlackDelivery({ firstSlackSentAt, slackTs }) {
+  if (firstSlackSentAt) return firstSlackSentAt;
+  const seconds = Number(slackTs);
+  return Number.isFinite(seconds) && seconds > 0 ? new Date(seconds * 1000) : null;
+}
+
 const escape = (value) => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
 export const statusReminderText = ({ message }) => escape(message);
@@ -104,6 +111,7 @@ export async function deliverSubmission({ Submission }, id) {
   }
   return Submission.findOneAndUpdate(filter, { $set: {
     delivery: 'sent',
+    firstSlackSentAt: firstSlackDelivery(sending) || new Date(),
     slackChannel: sending.slackChannel || result.channel || process.env.DAILY_WORK_SLACK_CHANNEL,
     slackTs: sending.slackTs || result.ts,
   } }, { returnDocument: 'after' });
