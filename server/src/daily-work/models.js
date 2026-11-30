@@ -75,6 +75,7 @@ const submissionSchema = new Schema({
   entries: [entry],
   slackChannel: String,
   slackTs: String,
+  firstSlackSentAt: Date,
   delivery: { type: String, enum: ['pending', 'sending', 'sent', 'skipped', 'failed', 'uncertain'] },
   deliveryAt: Date,
   deliveryAfter: Date,

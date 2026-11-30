@@ -13,7 +13,7 @@ import { canLogReview, catalogAvailability, catalogCollation, ensureReviewCatalo
 import { listClientWork, projectWorkflowStatuses, saveWorkflowEntry, syncClientProjects } from './workflow-links.js';
 import { clock, dateValue, shiftDate } from './dates.js';
 import { missingSubmissionText, missingSubmissions } from './jobs.js';
-import { deliverSubmission, postSlack, submissionText, slackConfigured } from './slack.js';
+import { deliverSubmission, firstSlackDelivery, postSlack, submissionText, slackConfigured, slackConfirmed } from './slack.js';
 import { loadEntryAutomation } from '../services/task-automation.js';
 import { hubstaff, hubstaffConfigured } from './hubstaff.js';
 import { defaultStatusReminder, parseStatusReminder, statusRemindersWithDelivery, statusScheduleRevision } from './settings.js';
@@ -114,6 +114,7 @@ function publicSubmission(doc, entries = doc.entries) {
   return {
     id: doc._id, date: doc.date, memberId: doc.memberId, memberName: doc.memberName, entries,
     version: doc.__v, delivery: doc.delivery, slackPosted: Boolean(doc.slackTs),
+    awaitingSlack: doc.entries.length > 0 && !slackConfirmed(doc),
     canSendToNewSlackChannel: canSendToNewSlackChannel(doc),
   };
 }
@@ -176,16 +177,20 @@ r.post('/day/:date/slack', route(async (req, res, models, scope) => {
   const key = `${scope.own}:${date}`;
   if (!slackConfigured()) throw new HttpError(503, 'Slack is not configured');
   const submission = await models.Submission.findById(key);
-  if (!submission || (!submission.entries.length && !submission.slackTs)) fail('Save a task before sending to Slack');
+  if (!submission || (!submission.entries.length && !submission.slackTs)) fail('Add a task draft before sending to Slack');
   enforce(submission.entries.every((entry) => visibleEntry(scope, entry)));
   if (submission.delivery === 'uncertain') throw new HttpError(409, 'The last Slack delivery could not be confirmed.');
   if (submission.__v !== req.body.version) throw new HttpError(409, 'This submission changed. Reload it before sending.');
   const newChannel = canSendToNewSlackChannel(submission);
-  if (submission.delivery === 'skipped' || newChannel) {
-    const queued = await models.Submission.updateOne({ _id: key, __v: submission.__v, delivery: submission.delivery }, {
+  const needsQueue = submission.delivery == null || submission.delivery === 'skipped' ||
+    (submission.delivery === 'sent' && !slackConfirmed(submission));
+  if (needsQueue || newChannel) {
+    const firstSentAt = newChannel && firstSlackDelivery(submission);
+    const queued = await models.Submission.updateOne({ _id: key, __v: submission.__v, delivery: submission.delivery ?? null }, {
       $set: {
         delivery: 'pending', deliveryAfter: new Date(),
         ...(newChannel && { slackChannel: process.env.DAILY_WORK_SLACK_CHANNEL }),
+        ...(firstSentAt && { firstSlackSentAt: firstSentAt }),
       },
       ...(newChannel && { $unset: { slackTs: '' } }),
       $inc: { __v: 1 },
@@ -362,7 +367,7 @@ r.patch('/day/:date/members/:memberId/entries/:id/status', route(async (req, res
   });
   const [live] = await projectWorkflowStatuses([submission.toObject()], req.user._id);
   const entry = live.entries.find((row) => String(row._id) === entryId);
-  res.json({ entry: statusEntry(entry, own, scope), version: submission.__v });
+  res.json({ entry: statusEntry(entry, own, scope), version: submission.__v, awaitingSlack: !slackConfirmed(submission) });
 }, false, true));
 
 async function reportRows(req, models, scope) {
@@ -388,9 +393,10 @@ async function reportRows(req, models, scope) {
   const documents = await projectWorkflowStatuses(await models.Submission.find(filter).sort({ date: -1, memberName: 1 }).lean(), req.user._id);
   return documents.flatMap((doc) => {
     const own = doc.memberId === scope.own;
+    const posted = slackConfirmed(doc);
     const entries = doc.entries.filter((entry) => (own ? visibleEntry(scope, entry) : managedEntry(scope, entry)) &&
       (!projectId || entry.projectId === projectId) &&
-      (!req.query.status || entry.status === req.query.status));
+      (!req.query.status || (posted ? entry.status : 'incomplete') === req.query.status));
     return entries.length ? [publicSubmission(doc, entries.map((entry) => statusEntry(entry, own, scope)))] : [];
   });
 }

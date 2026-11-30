@@ -41,6 +41,7 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
   });
   const realFetch = globalThis.fetch;
   const calls = [];
+  let failSlack = false;
   let server;
   try {
     await mongoose.connect(db.getUri('workflow_test'));
@@ -51,6 +52,7 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
       if (String(url) !== 'https://slack.com/api/chat.postMessage') return realFetch(url, options);
       const payload = JSON.parse(options.body);
       calls.push(payload);
+      if (failSlack) return Promise.resolve(Response.json({ ok: false, error: 'channel_not_found' }));
       return Promise.resolve(Response.json({ ok: true, channel: payload.channel, ts: String(calls.length) + '.000001' }));
     };
     handleErrors(app);
@@ -158,12 +160,16 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
     const send = (user, day, version) => request(user, `/day/${day}/slack`, 'POST', { version });
     const original = await put(employee, date, [{ ...entry, note: 'Check <this> first' }]);
     assert.equal(original.delivery, 'skipped');
+    assert.equal(original.awaitingSlack, true);
+    assert.ok((await request(lead, `/missing/${date}`)).missing.some(({ id }) => id === String(employee._id)));
     assert.equal(original.entries[0].note, 'Check <this> first');
     assert.equal(original.entries[0].description, 'Master description');
     assert.equal(calls.length, 0);
     const posted = await send(employee, date, original.version);
     assert.equal(posted.delivery, 'sent');
     assert.equal(posted.slackPosted, true);
+    assert.equal(posted.awaitingSlack, false);
+    assert.ok(!(await request(lead, `/missing/${date}`)).missing.some(({ id }) => id === String(employee._id)));
     assert.equal(calls[0].thread_ts, undefined);
     assert.match(calls[0].text, /^<@U123TEST> Employee: employee/);
     assert.match(calls[0].text, /Note: Check &lt;this&gt; first/);
@@ -174,6 +180,10 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
       checklistChanges: [{ id: String(source.checklist[0]._id), done: true }] }], posted.version);
     assert.equal(changed.entries[0].note, '');
     assert.equal(changed.entries[0].workflowStatus, 'done');
+    assert.equal(changed.slackPosted, true);
+    assert.equal(changed.awaitingSlack, true);
+    assert.equal((await request(lead, `/reports?from=${date}&status=complete`)).submissions.length, 0);
+    assert.equal((await request(lead, `/reports?from=${date}&status=incomplete`)).submissions[0].awaitingSlack, true);
     assert.equal(calls.length, 1);
     const updated = await send(employee, date, changed.version);
     assert.equal(calls[1].thread_ts, '1.000001');
@@ -212,7 +222,8 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
     assert.equal(completed.entry.workflowStatus, 'done');
     assert.equal(completed.entry.incompleteReason, undefined);
     assert.equal(completed.entry.status, 'complete');
-    assert.equal((await request(lead, `/reports?from=${date}&status=complete`)).submissions.length, 1);
+    assert.equal(completed.awaitingSlack, true);
+    assert.equal((await request(lead, `/reports?from=${date}&status=complete`)).submissions.length, 0);
     assert.equal((await request(employee, `/day/${date}`)).submission.entries[0].status, 'complete');
     assert.equal((await request(other, `/reports?from=${date}`)).submissions.length, 0);
     assert.equal((await request(owner, `/reports?from=${date}`)).submissions.length, 1);
@@ -400,7 +411,18 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
     assert.equal(finished.entry.hours, 1.25);
     assert.equal(finished.entry.workflowTaskId, undefined);
     assert.equal(await Task.countDocuments({ client: client._id, title: corrected.entries[0].title }), 0);
+    process.env.DAILY_WORK_SLACK_TOKEN = 'mock-token';
+    failSlack = true;
+    const failed = await send(employee, emptyDate, finished.version);
+    failSlack = false;
+    assert.equal(failed.delivery, 'failed');
+    assert.equal(failed.awaitingSlack, true);
+    assert.equal((await request(lead, `/reports?from=${emptyDate}&status=complete`)).submissions.length, 0);
+    await (await dailyModels()).Submission.updateOne({ _id: failed.id }, { $set: { deliveryAfter: new Date(0) } });
+    const delivered = await send(employee, emptyDate, failed.version);
+    assert.equal(delivered.awaitingSlack, false);
     assert.equal((await request(lead, `/reports?from=${emptyDate}&status=complete`)).submissions[0].entries[0].status, 'complete');
+    assert.equal((await request(lead, `/reports?from=${emptyDate}&status=incomplete`)).submissions.length, 0);
 
     const leadCatalog = (await getDay(lead, '2026-10-05')).catalog;
     assert.equal(leadCatalog.filter((task) => task.review).length, 3);
@@ -443,6 +465,7 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
       { _id: `${earlyMissing._id}:${nextDate}`, memberId: String(earlyMissing._id), memberName: earlyMissing.name, date: nextDate,
         entries: [{ ...baseRow, title: 'Next day task' }] },
       { _id: `${employee._id}:${reportDate}`, memberId: String(employee._id), memberName: employee.name, date: reportDate,
+        delivery: 'sent', slackTs: '1793941200.000001', firstSlackSentAt: new Date(`${reportDate}T10:15:00+05:30`),
         entries: [
           { ...baseRow, title: 'Incomplete closing task', incompleteReason: 'Waiting for bank statement' },
           { ...baseRow, title: 'Task pending TL review', workflowStatus: 'pending_review' },
@@ -479,7 +502,7 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
     assert.equal(calls.length, callsBeforeSchedule + 4);
     assert.match(calls.at(-1).text, /Weekly Submission Report.*2026-11-02 to 2026-11-06/);
     assert.doesNotMatch(calls.at(-1).text, /U123MANAGER|U123LEAVE/);
-    assert.match(calls.at(-1).text, /Saved after the deadline: 1\/1/);
+    assert.match(calls.at(-1).text, /Sent after the deadline: 1\/1/);
     await Promise.all([runDailyWorkJobs(at(reportDate, '18:00')), runDailyWorkJobs(at(reportDate, '18:00'))]);
     await runDailyWorkJobs(at(reportDate, '18:05'));
     await runDailyWorkJobs(at(reportDate, '19:00'));
@@ -503,11 +526,13 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
     await runDailyWorkJobs(at(shiftDate(nextDate, 1), '00:00'));
     assert.equal(calls.length, callsBeforeSchedule + 7);
     assert.match(calls.at(-1).text, /Date: 2026-11-07/);
+    assert.match(calls.at(-1).text, /awaiting Slack submission[\s\S]*U123EARLY/);
     for (const { text } of calls.slice(callsBeforeSchedule)) assert.match(text, /^<!channel> /);
 
     const completedDate = shiftDate(reportDate, 7);
     await reportModels.Submission.create([employee, earlyMissing].map((member) => ({
       _id: `${member._id}:${completedDate}`, memberId: String(member._id), memberName: member.name, date: completedDate,
+      delivery: 'sent', slackTs: '1794540300.000001', firstSlackSentAt: new Date(`${completedDate}T09:15:00+05:30`),
       entries: [{ ...baseRow, title: 'Submitted on time', status: 'complete' }],
     })));
     await setCurrentLeave(reportModels.Leave, String(lateMissing._id), completedDate, true);
