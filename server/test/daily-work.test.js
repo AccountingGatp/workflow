@@ -8,10 +8,18 @@ import { JWT_SECRET } from '../src/middleware/auth.js';
 import { User, Client, Team, TeamMembership, ClientAssignment, ClientPermission, ClientProject, ProjectWorkItem, Task, TaskTemplate, AuditLog } from '../src/models/index.js';
 import { dailyModels } from '../src/daily-work/models.js';
 import { setCurrentLeave } from '../src/daily-work/leave.js';
-import { clock, shiftDate } from '../src/daily-work/dates.js';
+import { clock, isStatusUpdateGraceDay, shiftDate } from '../src/daily-work/dates.js';
 import { runDailyWorkJobs } from '../src/daily-work/jobs.js';
 import { generateRecurringTasks } from '../src/services/recurrence.js';
 import { dailySubmissionText } from '../src/daily-work/slack.js';
+
+test('the status grace day applies only to November 30 in IST', () => {
+  const date = '2026-11-30';
+  assert.equal(isStatusUpdateGraceDay(date, new Date('2026-11-29T18:29:59Z')), false);
+  assert.equal(isStatusUpdateGraceDay(date, new Date('2026-11-29T18:30:00Z')), true);
+  assert.equal(isStatusUpdateGraceDay('2026-11-29', new Date('2026-11-30T18:29:59Z')), false);
+  assert.equal(isStatusUpdateGraceDay(date, new Date('2026-11-30T18:30:00Z')), false);
+});
 
 test('daily Slack text groups numbered tasks and matches the requested layout', () => {
   const report = { memberName: 'Pooja Kasera', date: '2026-11-19', entries: [
@@ -92,6 +100,7 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
     await ClientAssignment.create([{ client: client._id, team: team._id }, { client: client._id, admin: manager._id }]);
     await ClientPermission.create({ client: client._id, user: employee._id, grantedBy: lead._id });
     const date = clock().date;
+    const graceDay = date === '2026-11-30';
     const previousDate = shiftDate(date, -1);
     const master = await ProjectWorkItem.create({ client: client._id, project: project._id,
       title: 'Review ledger', responsibleUser: employee._id, weeklyHours: '20 min monthly' });
@@ -182,6 +191,7 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
     assert.equal(changed.entries[0].workflowStatus, 'done');
     assert.equal(changed.slackPosted, true);
     assert.equal(changed.awaitingSlack, true);
+    assert.equal((await request(lead, `/missing/${date}`)).missing.some(({ id }) => id === String(employee._id)), !graceDay);
     assert.equal((await request(lead, `/reports?from=${date}&status=complete`)).submissions.length, 0);
     assert.equal((await request(lead, `/reports?from=${date}&status=incomplete`)).submissions[0].awaitingSlack, true);
     assert.equal(calls.length, 1);
@@ -210,10 +220,11 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
     assert.equal(returned.entry.hours, 1.75);
     await setStatus(employee, 'complete', updated.version, undefined, 409);
     const leadCompleted = await setStatus(lead, 'complete', returned.version);
-    assert.equal((await request(employee, `/reports?from=${date}`)).submissions[0].entries[0].canUpdateStatus, false);
-    await setStatus(employee, 'incomplete', leadCompleted.version, 'Missing statement', 403);
-    const leadReopened = await setStatus(lead, 'incomplete', leadCompleted.version, 'Missing statement');
-    const employeeCompleted = await setStatus(employee, 'complete', leadReopened.version);
+    assert.equal((await request(employee, `/reports?from=${date}`)).submissions[0].entries[0].canUpdateStatus, graceDay);
+    if (!graceDay) await setStatus(employee, 'incomplete', leadCompleted.version, 'Missing statement', 403);
+    const reopenedBy = graceDay ? employee : lead;
+    const reopenedTask = await setStatus(reopenedBy, 'incomplete', leadCompleted.version, 'Missing statement');
+    const employeeCompleted = await setStatus(employee, 'complete', reopenedTask.version);
     assert.equal(employeeCompleted.entry.canUpdateStatus, true);
     const reopened = await setStatus(employee, 'incomplete', employeeCompleted.version, 'Marked complete by mistake');
     assert.equal(reopened.entry.incompleteReason, 'Marked complete by mistake');
@@ -222,8 +233,9 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
     assert.equal(completed.entry.workflowStatus, 'done');
     assert.equal(completed.entry.incompleteReason, undefined);
     assert.equal(completed.entry.status, 'complete');
-    assert.equal(completed.awaitingSlack, true);
-    assert.equal((await request(lead, `/reports?from=${date}&status=complete`)).submissions.length, 0);
+    assert.equal(completed.awaitingSlack, !graceDay);
+    assert.equal((await request(lead, `/reports?from=${date}&status=complete`)).submissions.length, graceDay ? 1 : 0);
+    assert.equal((await request(lead, `/missing/${date}`)).missing.some(({ id }) => id === String(employee._id)), !graceDay);
     assert.equal((await request(employee, `/day/${date}`)).submission.entries[0].status, 'complete');
     assert.equal((await request(other, `/reports?from=${date}`)).submissions.length, 0);
     assert.equal((await request(owner, `/reports?from=${date}`)).submissions.length, 1);
