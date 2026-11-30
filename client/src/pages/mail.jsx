@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Mail as MailIcon, Search, Paperclip, Send, Check, RotateCcw, ListPlus, Plug, RefreshCw, Inbox, ShieldCheck, Undo2 } from 'lucide-react';
+import { Mail as MailIcon, Search, Paperclip, Send, Check, RotateCcw, Plug, RefreshCw, Inbox, ShieldCheck, Undo2 } from 'lucide-react';
 import { api, useApi, useAuth, useToast, fmtTime } from '../lib.jsx';
 import { Avatar, Badge, Empty, ErrorBox, Field, Modal, PageHead, Skeleton } from '../ui.jsx';
 
@@ -86,7 +86,6 @@ function Thread({ id, onChanged }) {
       <div className="card-pad stack" style={{ borderBottom: '1px solid var(--border)' }}>
         <div className="row-wrap"><h2 style={{ flex: 1, minWidth: 200 }}>{t.subject}</h2>
           {!can.hr && <button className="btn btn-outline btn-sm" disabled={busy} onClick={() => patch({ status: t.status === 'done' ? 'open' : 'done' })}>{t.status === 'done' ? <><RotateCcw size={14} />Reopen</> : <><Check size={14} />Mark done</>}</button>}
-          {!can.super && !can.hr && <button className="btn btn-outline btn-sm" disabled={busy || !t.project} onClick={() => run(() => api(`/mail/threads/${id}/task`, { method: 'POST', body: {} }), 'Task created and added to your work')}><ListPlus size={14} />Make task</button>}
         </div>
         <p className="small muted">Inbox: {t.account?.email}</p>
         <div className="grid grid-2">
