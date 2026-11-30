@@ -7,7 +7,9 @@ const opts = { timestamps: true };
 /** A connected Gmail mailbox. The refresh token is encrypted and never returned by default. */
 export const MailAccount = model('MailAccount', new Schema({
   email: { type: String, required: true, unique: true, lowercase: true },
-  team: ref('Team'), // whose TL sees this inbox's untagged mail
+  team: ref('Team'), // legacy inbox assignment
+  accessMode: { type: String, enum: ['private', 'people', 'all'] },
+  accessPeople: [ref('User')],
   refreshToken: { type: String, select: false },
   historyId: String,
   status: { type: String, enum: ['active', 'error', 'disconnected'], default: 'active' },
@@ -15,6 +17,16 @@ export const MailAccount = model('MailAccount', new Schema({
   lastSyncAt: Date,
   connectedBy: ref('User'),
 }, opts), 'mail_accounts');
+
+const mailConnectSchema = new Schema({
+  _id: String,
+  actor: ref('User'),
+  accessMode: String,
+  accessPeople: [ref('User')],
+  expiresAt: Date,
+});
+mailConnectSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+export const MailConnect = model('MailConnect', mailConnectSchema, 'mail_connections');
 
 const commentSchema = new Schema({
   author: ref('User'),

@@ -31,7 +31,7 @@ function App() {
 
 function WorkflowRoutes({ can }) {
   const [store] = useState(createWorkflowStore);
-  const mail = useApi(can.hr ? null : '/settings/mail');
+  const mail = useApi('/settings/mail');
   const mailEnabled = mail.data?.enabled === true;
   const { reload } = mail;
   useEffect(() => {

@@ -236,7 +236,7 @@ test('project assignment enables Daily Work without opening the rest of the clie
     assert.equal((await request(hr, '/daily-work/project-insights/' + project._id)).budgets[0].remainingHours, 2);
     await request(hr, '/daily-work/missing/' + date);
     assert.ok((await request(hr, '/audit')).some((row) => row.summary === 'Old sibling log'));
-    await request(hr, '/mail/threads', 'GET', undefined, 403);
+    assert.deepEqual(await request(hr, '/mail/threads'), []);
     await request(hr, settings, 'GET', undefined, 403);
     await request(hr, '/users/' + employee._id, 'PATCH', { active: false }, 403);
     const leavePath = '/users/' + employee._id + '/leave';

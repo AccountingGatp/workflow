@@ -16,13 +16,13 @@ export function Mail() {
   const [tab, setTab] = useState('inbox');
   useEffect(() => { const t = setTimeout(() => setSearch(q), 300); return () => clearTimeout(t); }, [q]);
   const threads = useApi(`/mail/threads?view=${view}&q=${encodeURIComponent(search)}`, [view, search]);
-  const reviews = useApi('/mail/reviews');
+  const reviews = useApi(can.hr ? null : '/mail/reviews');
   const pending = reviews.data?.length || 0;
   const reload = () => { threads.reload(); reviews.reload(); };
 
   return (
     <>
-      <PageHead title="Mail" subtitle="Email for your clients. Everyone with access to a client can handle it. Staff replies go to the TL for review.">
+      <PageHead title="Mail" subtitle="Read shared inboxes and manage client conversations.">
         {can.manage && <Link className="btn btn-outline" to="/mail/inboxes"><Plug size={16} />Inboxes</Link>}
       </PageHead>
       {(can.manage || pending > 0) && (
@@ -86,19 +86,19 @@ function Thread({ id, onChanged }) {
     <div className="card" style={{ overflow: 'hidden', minWidth: 0 }}>
       <div className="card-pad stack" style={{ borderBottom: '1px solid var(--border)' }}>
         <div className="row-wrap"><h2 style={{ flex: 1, minWidth: 200 }}>{t.subject}</h2>
-          <button className="btn btn-outline btn-sm" disabled={busy} onClick={() => patch({ status: t.status === 'done' ? 'open' : 'done' })}>{t.status === 'done' ? <><RotateCcw size={14} />Reopen</> : <><Check size={14} />Mark done</>}</button>
-          {!can.super && <button className="btn btn-outline btn-sm" disabled={busy || !t.client} onClick={() => run(() => api(`/mail/threads/${id}/task`, { method: 'POST', body: {} }), 'Task created and added to your work')}><ListPlus size={14} />Make task</button>}
+          {!can.hr && <button className="btn btn-outline btn-sm" disabled={busy} onClick={() => patch({ status: t.status === 'done' ? 'open' : 'done' })}>{t.status === 'done' ? <><RotateCcw size={14} />Reopen</> : <><Check size={14} />Mark done</>}</button>}
+          {!can.super && !can.hr && <button className="btn btn-outline btn-sm" disabled={busy || !t.client} onClick={() => run(() => api(`/mail/threads/${id}/task`, { method: 'POST', body: {} }), 'Task created and added to your work')}><ListPlus size={14} />Make task</button>}
         </div>
         <p className="small muted">Inbox: {t.account?.email}</p>
         <div className="grid grid-2">
           <Field label={t.tagSource === 'auto' ? 'Client (tagged automatically)' : 'Client'}>
-            <select className="select" value={t.client?._id || ''} disabled={busy} onChange={(e) => e.target.value && patch({ client: e.target.value }, 'Tagged')}>
+            <select className="select" value={t.client?._id || ''} disabled={busy || can.hr} onChange={(e) => e.target.value && patch({ client: e.target.value }, 'Tagged')}>
               <option value="">Choose client…</option>
               {(clients.data || []).map((c) => <option key={c._id} value={c._id}>{c.name}</option>)}
             </select>
           </Field>
           <Field label="Assigned to">
-            <select className="select" value={t.assignee?._id || ''} disabled={busy || !t.client} onChange={(e) => patch({ assignee: e.target.value || null })}>
+            <select className="select" value={t.assignee?._id || ''} disabled={busy || can.hr || !t.client} onChange={(e) => patch({ assignee: e.target.value || null })}>
               <option value="">Nobody</option>
               {people.map((u) => <option key={u._id} value={u._id}>{u.name}</option>)}
             </select>
@@ -116,18 +116,20 @@ function Thread({ id, onChanged }) {
         </article>
       ))}
 
-      {t.replies.map((r) => <ReplyCard key={r._id} reply={r} mine={String(r.author?._id) === String(user._id)} onChanged={refresh} />)}
+      {!can.hr && t.replies.map((r) => <ReplyCard key={r._id} reply={r} mine={String(r.author?._id) === String(user._id)} onChanged={refresh} />)}
 
       <div className="card-pad stack">
+        {!can.hr && <>
         <Field label={t.canReview ? `Reply to ${nameOf(t.replyTo || '')}` : `Reply to ${nameOf(t.replyTo || '')} (your TL reviews it before it sends)`}>
           <textarea id="mail-reply" className="textarea" value={body} onChange={(e) => setBody(e.target.value)} disabled={!t.client} placeholder={t.client ? 'Write your reply…' : 'Tag a client first'} />
         </Field>
         <button className="btn btn-primary" style={{ alignSelf: 'flex-end' }} disabled={busy || !body.trim() || !t.client} onClick={reply}><Send size={16} />{t.canReview ? 'Send' : 'Send for review'}</button>
+        </>}
 
         <div className="section-title" style={{ marginBottom: 0 }}>Internal comments (the client never sees these)</div>
         {t.comments.map((c) => <div key={c._id} className="timeline-item"><Avatar name={c.author?.name || '?'} size="sm" /><div><strong>{c.author?.name}</strong> {c.text}<div className="small muted">{fmtTime(c.createdAt)}</div></div></div>)}
-        <div className="row"><input id="mail-comment" className="input" value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Add a comment for the team" aria-label="Comment" />
-          <button className="btn btn-tonal" disabled={busy || !comment.trim()} onClick={async () => { if (await run(() => api(`/mail/threads/${id}/comments`, { method: 'POST', body: { text: comment } }))) setComment(''); }}>Add</button></div>
+        {!can.hr && <div className="row"><input id="mail-comment" className="input" value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Add a comment for the team" aria-label="Comment" />
+          <button className="btn btn-tonal" disabled={busy || !comment.trim()} onClick={async () => { if (await run(() => api(`/mail/threads/${id}/comments`, { method: 'POST', body: { text: comment } }))) setComment(''); }}>Add</button></div>}
       </div>
     </div>
   );
@@ -189,41 +191,110 @@ function ReviewCard({ reply, onChanged }) {
 
 /* ---------- Connecting inboxes ---------- */
 
+const inboxAccessLabels = { private: 'Super Admins only', people: 'Selected people', all: 'Everyone' };
+
+function InboxAccessForm({ account, onClose, onSaved }) {
+  const [accessMode, setAccessMode] = useState(account ? account.accessMode || 'private' : '');
+  const [selected, setSelected] = useState(account?.accessPeople || []);
+  const [search, setSearch] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(null);
+  const people = useApi(accessMode === 'people' ? '/users' : null);
+  const active = (people.data || []).filter((person) => person.active && person.role !== 'super_admin');
+  const chosen = active.filter((person) => selected.includes(person._id)).map((person) => person._id);
+  const query = search.trim().toLowerCase();
+  const disabled = saving || (accessMode === 'people' && !chosen.length);
+  const close = () => { if (!saving) onClose(); };
+
+  async function save(event) {
+    event.preventDefault();
+    if (disabled) return;
+    setSaving(true);
+    setError(null);
+    const body = accessMode ? { accessMode, accessPeople: chosen } : {};
+    try {
+      if (account) {
+        await api(`/mail/accounts/${account._id}`, { method: 'PATCH', body });
+        onSaved();
+      } else {
+        const { url } = await api('/mail/accounts/connect', { method: 'POST', body });
+        window.location.assign(url);
+        return;
+      }
+    } catch (err) {
+      setError(err);
+    }
+    setSaving(false);
+  }
+
+  return <Modal title={account ? `Inbox access · ${account.email}` : 'Connect a Gmail inbox'} onClose={close}
+    footer={<>
+      <button type="button" className="btn btn-ghost" disabled={saving} onClick={close}>Cancel</button>
+      <button type="submit" form="inbox-access-form" className="btn btn-primary" disabled={disabled}>
+        {account ? 'Save access' : 'Continue to Google'}
+      </button>
+    </>}>
+    <form id="inbox-access-form" className="stack" onSubmit={save}>
+      <ErrorBox error={error || people.error} />
+      <label className="field"><span>Who can access this inbox?</span>
+        <select className="select" value={accessMode} onChange={(event) => setAccessMode(event.target.value)} disabled={saving}>
+          {!account && <option value="">Keep existing access (private for new inboxes)</option>}
+          {Object.entries(inboxAccessLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select>
+      </label>
+      {accessMode === 'people' && <>
+        <input className="input" type="search" aria-label="Search people" placeholder="Search by name or email"
+          value={search} onChange={(event) => setSearch(event.target.value)} />
+        {people.loading ? <p className="small muted">Loading people…</p> : <>
+          <p className="small muted" role="status">{chosen.length} selected</p>
+          <ul className="assignment-list">
+            {active.filter((person) => `${person.name} ${person.email}`.toLowerCase().includes(query)).map((person) => (
+              <li key={person._id}><label className="row">
+                <input type="checkbox" checked={selected.includes(person._id)} disabled={saving}
+                  onChange={(event) => setSelected((previous) => event.target.checked
+                    ? [...previous, person._id] : previous.filter((id) => id !== person._id))} />
+                <span>{person.name} <span className="small muted">{person.email}</span></span>
+              </label></li>
+            ))}
+          </ul>
+        </>}
+      </>}
+      {accessMode === 'all' && <p className="form-note">All active Workflow users can read untagged mail from this inbox. Tagged mail still follows client access.</p>}
+      {!account && <div className="form-note">Workflow reads recent and new email and can send replies from this inbox.</div>}
+    </form>
+  </Modal>;
+}
+
 export function MailInboxes() {
   const { can } = useAuth();
   const { data, loading, error, reload } = useApi('/mail/accounts');
-  const teams = useApi('/teams');
   const toast = useToast();
   const [params] = useSearchParams();
-  const [connecting, setConnecting] = useState(false);
-  const [team, setTeam] = useState('');
+  const [form, setForm] = useState(null);
   const notice = params.get('connected') ? `Connected ${params.get('connected')}. Email is being read now.` : null;
 
   const call = async (fn, done) => { try { await fn(); if (done) toast(done); reload(); } catch (e) { toast(e.message); } };
-  const connect = async () => {
-    try { const { url } = await api('/mail/accounts/connect', { method: 'POST', body: { team } }); window.location.href = url; } catch (e) { toast(e.message); }
-  };
   return (
     <>
-      <PageHead title="Inboxes" subtitle="Gmail inboxes connected to the app. Untagged email is visible to the Owner and the inbox team’s TL.">
-        {can.super && <button className="btn btn-primary" onClick={() => setConnecting(true)}><Plug size={16} />Connect Gmail inbox</button>}
+      <PageHead title="Inboxes" subtitle="Gmail inboxes connected to Workflow.">
+        {can.super && <button type="button" className="btn btn-primary" onClick={() => setForm({})}><Plug size={16} />Connect Gmail inbox</button>}
       </PageHead>
       {notice && <div className="form-note" style={{ marginBottom: 16 }}>{notice}</div>}
       {params.get('error') && <div className="form-error" style={{ marginBottom: 16 }}>{params.get('error')}</div>}
-      {data && !data.configured && <div className="form-note" style={{ marginBottom: 16 }}>Google isn’t set up yet. Add the Google details to server/.env and restart the server.</div>}
+      {data && !data.configured && <div className="form-note" style={{ marginBottom: 16 }}>Google isn’t set up yet. Add the Google details to the server environment.</div>}
       <ErrorBox error={error} />
       <div className="card" style={{ overflow: 'hidden' }}>
         {loading && !data ? <Skeleton rows={2} /> : !data?.accounts.length ? <Empty icon={Inbox} title="No inboxes connected" /> : (
           <div className="table-wrap"><table>
-            <thead><tr><th>Inbox</th><th>Team</th><th>Status</th><th>Last read</th><th /></tr></thead>
+            <thead><tr><th>Inbox</th><th>Access</th><th>Status</th><th>Last read</th><th /></tr></thead>
             <tbody>{data.accounts.map((a) => (
               <tr key={a._id}>
                 <td><strong>{a.email}</strong>{a.lastError && <div className="small" style={{ color: 'var(--danger)' }}>{a.lastError}</div>}</td>
-                <td>{can.super ? (
-                  <select className="select" style={{ minHeight: 36, width: 'auto' }} value={a.team?._id || ''} aria-label={`Team for ${a.email}`} onChange={(e) => call(() => api(`/mail/accounts/${a._id}`, { method: 'PATCH', body: { team: e.target.value } }), 'Saved')}>
-                    <option value="">No team</option>{(teams.data || []).map((t) => <option key={t._id} value={t._id}>{t.name}</option>)}
-                  </select>
-                ) : a.team?.name}</td>
+                <td><div className="row-wrap">
+                  <span>{inboxAccessLabels[a.accessMode] || 'Existing access'}</span>
+                  {can.super && <button type="button" className="btn btn-outline btn-sm" aria-label={`Edit access for ${a.email}`}
+                    onClick={() => setForm({ account: a })}>Edit access</button>}
+                </div></td>
                 <td><Badge cls={a.status === 'active' ? 'b-success' : a.status === 'error' ? 'b-danger' : ''} dot>{a.status}</Badge></td>
                 <td className="small muted">{a.lastSyncAt ? fmtTime(a.lastSyncAt) : 'Not yet'}</td>
                 <td style={{ textAlign: 'right' }}>{can.super && a.status !== 'disconnected' && <div className="row" style={{ justifyContent: 'flex-end' }}>
@@ -235,12 +306,11 @@ export function MailInboxes() {
           </table></div>
         )}
       </div>
-      {connecting && (
-        <Modal title="Connect a Gmail inbox" onClose={() => setConnecting(false)} footer={<><button className="btn btn-ghost" onClick={() => setConnecting(false)}>Cancel</button><button className="btn btn-primary" onClick={connect}>Continue to Google</button></>}>
-          <Field label="Team that handles this inbox"><select className="select" value={team} onChange={(e) => setTeam(e.target.value)}><option value="">No team</option>{(teams.data || []).map((t) => <option key={t._id} value={t._id}>{t.name}</option>)}</select></Field>
-          <div className="form-note">The app reads this inbox’s last 30 days and new email, and can send replies from it. It cannot delete or change email in Gmail.</div>
-        </Modal>
-      )}
+      {form && <InboxAccessForm account={form.account} onClose={() => setForm(null)} onSaved={() => {
+        setForm(null);
+        toast('Inbox access updated');
+        reload();
+      }} />}
     </>
   );
 }
