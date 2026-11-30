@@ -211,7 +211,7 @@ export function MailInboxes() {
       {notice && <div className="form-note" style={{ marginBottom: 16 }}>{notice}</div>}
       {params.get('error') && <div className="form-error" style={{ marginBottom: 16 }}>{params.get('error')}</div>}
       {data && !data.configured && <div className="form-note" style={{ marginBottom: 16 }}>Google isn’t set up yet. Add the Google details to server/.env and restart the server.</div>}
-      <ErrorBox error={error} />
+      <ErrorBox error={error || teams.error} />
       <div className="card" style={{ overflow: 'hidden' }}>
         {loading && !data ? <Skeleton rows={2} /> : !data?.accounts.length ? <Empty icon={Inbox} title="No inboxes connected" /> : (
           <div className="table-wrap"><table>
@@ -238,6 +238,11 @@ export function MailInboxes() {
       {connecting && (
         <Modal title="Connect a Gmail inbox" onClose={() => setConnecting(false)} footer={<><button className="btn btn-ghost" onClick={() => setConnecting(false)}>Cancel</button><button className="btn btn-primary" onClick={connect}>Continue to Google</button></>}>
           <Field label="Team that handles this inbox"><select className="select" value={team} onChange={(e) => setTeam(e.target.value)}><option value="">No team</option>{(teams.data || []).map((t) => <option key={t._id} value={t._id}>{t.name}</option>)}</select></Field>
+          {teams.loading && <p className="small muted" role="status">Loading teams…</p>}
+          {teams.error && <ErrorBox error={teams.error} />}
+          {teams.data?.length === 0 && <p className="small muted">
+            No teams are set up. You can <Link to="/teams">create a team</Link> or continue without one.
+          </p>}
           <div className="form-note">The app reads this inbox’s last 30 days and new email, and can send replies from it. It cannot delete or change email in Gmail.</div>
         </Modal>
       )}
