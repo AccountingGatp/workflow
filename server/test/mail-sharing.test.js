@@ -6,7 +6,7 @@ import mongoose from 'mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import app, { handleErrors } from '../src/app.js';
 import { JWT_SECRET } from '../src/middleware/auth.js';
-import { Client, ClientAssignment, ClientPermission, User } from '../src/models/index.js';
+import { Client, ClientAssignment, ClientPermission, ClientProject, ProjectPermission, User } from '../src/models/index.js';
 import { MailAccount, MailConnect, MailReply, MailThread } from '../src/models/mail.js';
 
 test('inbox sharing controls untagged mail, client mail, and reply review', async () => {
@@ -75,8 +75,31 @@ test('inbox sharing controls untagged mail, client mail, and reply review', asyn
     assert.deepEqual(await subjects(employee), ['Untagged']);
     await request(employee, '/threads/' + tagged._id, 'GET', undefined, 404);
 
+    const [project, sibling] = await ClientProject.create([
+      { client: client._id, name: 'Shared project' },
+      { client: client._id, name: 'Private sibling' },
+    ]);
+    const path = '/threads/' + untagged._id;
+    const taggedPath = '/threads/' + tagged._id;
+    await ProjectPermission.create({ project: project._id, user: employee._id, grantedBy: owner._id });
+    assert.deepEqual((await request(employee, '/projects')).map((row) => row.name), ['Shared project']);
+    await request(employee, path + '/task', 'POST', {}, 400);
+    await request(employee, path, 'PATCH', { project: String(sibling._id) }, 403);
+    await request(employee, path, 'PATCH', { project: String(project._id), assignee: String(employee._id) });
+    await request(owner, taggedPath, 'PATCH', { project: String(sibling._id) });
+    await request(owner, taggedPath, 'PATCH', { assignee: String(employee._id) }, 400);
+    assert.deepEqual(await subjects(employee), ['Untagged']);
+    const conversation = await request(employee, path);
+    assert.equal(conversation.project.name, 'Shared project');
+    assert.equal(conversation.assignee.name, employee.name);
+    assert.equal((await request(employee, '/threads?view=untagged')).length, 0);
+    const task = await request(employee, path + '/task', 'POST', {}, 201);
+    assert.equal(task.project, String(project._id));
+    assert.equal(task.client, String(client._id));
+
     await request(owner, settings, 'PATCH', { accessMode: 'private' });
     assert.deepEqual(await subjects(manager), []);
+    assert.deepEqual(await subjects(employee), []);
     assert.deepEqual(await subjects(owner), ['Tagged', 'Untagged']);
   } finally {
     if (server) await new Promise((done) => server.close(done));

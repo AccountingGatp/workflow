@@ -5,7 +5,7 @@ import { api, useApi, useAuth, useToast, fmtTime } from '../lib.jsx';
 import { Avatar, Badge, Empty, ErrorBox, Field, Modal, PageHead, Skeleton } from '../ui.jsx';
 
 const nameOf = (from = '') => from.replace(/<.*>/, '').replace(/"/g, '').trim() || from;
-const VIEWS = [['open', 'Open'], ['mine', 'Assigned to me'], ['untagged', 'Needs tag'], ['done', 'Done']];
+const VIEWS = [['open', 'Open'], ['mine', 'Assigned to me'], ['untagged', 'Needs project'], ['done', 'Done']];
 
 export function Mail() {
   const { can } = useAuth();
@@ -22,7 +22,7 @@ export function Mail() {
 
   return (
     <>
-      <PageHead title="Mail" subtitle="Read shared inboxes and manage client conversations.">
+      <PageHead title="Mail" subtitle="Read shared inboxes and manage project conversations.">
         {can.manage && <Link className="btn btn-outline" to="/mail/inboxes"><Plug size={16} />Inboxes</Link>}
       </PageHead>
       {(can.manage || pending > 0) && (
@@ -43,10 +43,9 @@ export function Mail() {
                 <button key={t._id} className={`list-item mail-item ${openId === t._id ? 'on' : ''}`} onClick={() => setOpenId(t._id)}>
                   <div className="li-main">
                     <div className="title">{t.subject}</div>
-                    <div className="li-meta"><span>{t.client?.name || 'Not tagged'}</span>{t.assignee && <><span>·</span><span>{t.assignee.name}</span></>}<span>·</span><span>{fmtTime(t.lastMessageAt)}</span></div>
+                    <div className="li-meta"><span>{t.project?.name || 'No project'}</span>{t.assignee && <><span>·</span><span>{t.assignee.name}</span></>}<span>·</span><span>{fmtTime(t.lastMessageAt)}</span></div>
                     <div className="small muted" style={{ marginTop: 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.snippet}</div>
                   </div>
-                  {!t.client && <Badge cls="b-warning">Tag</Badge>}
                   {t.pendingReplies > 0 && <Badge cls="b-info">In review</Badge>}
                 </button>
               ))}
@@ -61,7 +60,7 @@ export function Mail() {
 
 function Thread({ id, onChanged }) {
   const { data: t, error, reload } = useApi(`/mail/threads/${id}`, [id]);
-  const clients = useApi('/clients');
+  const projects = useApi('/mail/projects');
   const users = useApi('/users');
   const toast = useToast();
   const { user, can } = useAuth();
@@ -87,18 +86,24 @@ function Thread({ id, onChanged }) {
       <div className="card-pad stack" style={{ borderBottom: '1px solid var(--border)' }}>
         <div className="row-wrap"><h2 style={{ flex: 1, minWidth: 200 }}>{t.subject}</h2>
           {!can.hr && <button className="btn btn-outline btn-sm" disabled={busy} onClick={() => patch({ status: t.status === 'done' ? 'open' : 'done' })}>{t.status === 'done' ? <><RotateCcw size={14} />Reopen</> : <><Check size={14} />Mark done</>}</button>}
-          {!can.super && !can.hr && <button className="btn btn-outline btn-sm" disabled={busy || !t.client} onClick={() => run(() => api(`/mail/threads/${id}/task`, { method: 'POST', body: {} }), 'Task created and added to your work')}><ListPlus size={14} />Make task</button>}
+          {!can.super && !can.hr && <button className="btn btn-outline btn-sm" disabled={busy || !t.project} onClick={() => run(() => api(`/mail/threads/${id}/task`, { method: 'POST', body: {} }), 'Task created and added to your work')}><ListPlus size={14} />Make task</button>}
         </div>
         <p className="small muted">Inbox: {t.account?.email}</p>
         <div className="grid grid-2">
-          <Field label={t.tagSource === 'auto' ? 'Client (tagged automatically)' : 'Client'}>
-            <select className="select" value={t.client?._id || ''} disabled={busy || can.hr} onChange={(e) => e.target.value && patch({ client: e.target.value }, 'Tagged')}>
-              <option value="">Choose client…</option>
-              {(clients.data || []).map((c) => <option key={c._id} value={c._id}>{c.name}</option>)}
+          <Field label="Project">
+            <select aria-label="Project" className="select" value={t.project?._id || ''} disabled={busy || can.hr || projects.loading || !!projects.error} onChange={(e) => e.target.value && patch({ project: e.target.value }, 'Project updated')}>
+              <option value="" disabled>{projects.loading ? 'Loading projects…' : 'Choose project…'}</option>
+              {t.project && !projects.data?.some((project) => project._id === t.project._id) && (
+                <option value={t.project._id}>{t.project.name}</option>
+              )}
+              {(projects.data || []).map((project) => <option key={project._id} value={project._id}>
+                {project.name}{project.referenceClient?.name ? ` · ${project.referenceClient.name}` : ''}
+              </option>)}
             </select>
+            {projects.error && <ErrorBox error={projects.error} />}
           </Field>
           <Field label="Assigned to">
-            <select className="select" value={t.assignee?._id || ''} disabled={busy || can.hr || !t.client} onChange={(e) => patch({ assignee: e.target.value || null })}>
+            <select className="select" value={t.assignee?._id || ''} disabled={busy || can.hr || !t.project} onChange={(e) => patch({ assignee: e.target.value || null })}>
               <option value="">Nobody</option>
               {people.map((u) => <option key={u._id} value={u._id}>{u.name}</option>)}
             </select>
@@ -121,9 +126,9 @@ function Thread({ id, onChanged }) {
       <div className="card-pad stack">
         {!can.hr && <>
         <Field label={t.canReview ? `Reply to ${nameOf(t.replyTo || '')}` : `Reply to ${nameOf(t.replyTo || '')} (your TL reviews it before it sends)`}>
-          <textarea id="mail-reply" className="textarea" value={body} onChange={(e) => setBody(e.target.value)} disabled={!t.client} placeholder={t.client ? 'Write your reply…' : 'Tag a client first'} />
+          <textarea id="mail-reply" className="textarea" value={body} onChange={(e) => setBody(e.target.value)} disabled={!t.project && !t.client} placeholder={t.project || t.client ? 'Write your reply…' : 'Choose a project first'} />
         </Field>
-        <button className="btn btn-primary" style={{ alignSelf: 'flex-end' }} disabled={busy || !body.trim() || !t.client} onClick={reply}><Send size={16} />{t.canReview ? 'Send' : 'Send for review'}</button>
+        <button className="btn btn-primary" style={{ alignSelf: 'flex-end' }} disabled={busy || !body.trim() || (!t.project && !t.client)} onClick={reply}><Send size={16} />{t.canReview ? 'Send' : 'Send for review'}</button>
         </>}
 
         <div className="section-title" style={{ marginBottom: 0 }}>Internal comments (the client never sees these)</div>
@@ -176,7 +181,7 @@ function ReviewCard({ reply, onChanged }) {
   };
   return (
     <div className="card card-pad stack">
-      <div className="row-wrap"><h3 style={{ flex: 1 }}>{reply.thread?.subject}</h3><Badge>{reply.client?.name}</Badge></div>
+      <div className="row-wrap"><h3 style={{ flex: 1 }}>{reply.thread?.subject}</h3><Badge>{reply.thread?.project?.name || reply.client?.name}</Badge></div>
       <p className="small muted">Written by {reply.author?.name} · To {reply.to}</p>
       {reply.error && <div className="form-error">Last attempt failed: {reply.error}</div>}
       <textarea className="textarea" value={body} onChange={(e) => setBody(e.target.value)} aria-label="Reply text" />
@@ -259,7 +264,7 @@ function InboxAccessForm({ account, onClose, onSaved }) {
           </ul>
         </>}
       </>}
-      {accessMode === 'all' && <p className="form-note">All active Workflow users can read untagged mail from this inbox. Tagged mail still follows client access.</p>}
+      {accessMode === 'all' && <p className="form-note">All active Workflow users can read untagged mail from this inbox. Project conversations follow project access.</p>}
       {!account && <div className="form-note">Workflow reads recent and new email and can send replies from this inbox.</div>}
     </form>
   </Modal>;
