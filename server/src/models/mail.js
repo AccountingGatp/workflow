@@ -39,7 +39,7 @@ const commentSchema = new Schema({
   text: { type: String, required: true },
 }, { timestamps: { createdAt: true, updatedAt: false } });
 
-/** One conversation. `client: null` means it is not tagged yet. */
+/** One conversation. Older mail may carry a client tag without a project. */
 const threadSchema = new Schema({
   account: { ...ref('MailAccount'), required: true },
   gmailThreadId: { type: String, required: true },
@@ -47,6 +47,7 @@ const threadSchema = new Schema({
   snippet: String,
   participants: [String],
   client: { ...ref('Client'), default: null },
+  project: ref('ClientProject'),
   tagSource: { type: String, enum: ['auto', 'manual'] },
   assignee: ref('User'),
   status: { type: String, enum: ['open', 'done'], default: 'open' },
