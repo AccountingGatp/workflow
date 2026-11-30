@@ -10,6 +10,11 @@ export function clock(now = new Date()) {
   return { date, time, weekday: new Date(date).getUTCDay() };
 }
 
+// The November 30 status exception ends at midnight IST.
+export function isStatusUpdateGraceDay(date, now = new Date()) {
+  return date === '2026-11-30' && date === clock(now).date;
+}
+
 export function dateValue(input) {
   if (typeof input !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(input)) throw new HttpError(400, 'Enter a valid date');
   const date = new Date(input);

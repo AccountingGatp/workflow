@@ -11,7 +11,7 @@ import { importDailyProjects } from './import-projects.js';
 import { dailyScope, includes, roster, validateProjectLink, workflowProjects } from './access.js';
 import { canLogReview, catalogAvailability, catalogCollation, ensureReviewCatalog, isReview, periodLimits, projectBudgetUsage, taskName, validateBudgets, withClientBudgets } from './budgets.js';
 import { listClientWork, projectWorkflowStatuses, saveWorkflowEntry, syncClientProjects } from './workflow-links.js';
-import { clock, dateValue, shiftDate } from './dates.js';
+import { clock, dateValue, isStatusUpdateGraceDay, shiftDate } from './dates.js';
 import { missingSubmissionText, missingSubmissions } from './jobs.js';
 import { deliverSubmission, firstSlackDelivery, postSlack, submissionText, slackConfigured, slackConfirmed } from './slack.js';
 import { loadEntryAutomation } from '../services/task-automation.js';
@@ -310,11 +310,11 @@ function markUnsent(submission) {
   submission.deliveryAt = undefined;
 }
 
-function statusEntry(entry, own, scope) {
+function statusEntry(entry, own, scope, graceDay) {
   const { workflowAssignedToMember, workflowCompletedByActor, ...row } = entry;
   const manager = !scope.monitorOnly && managedEntry(scope, row);
   return { ...row, canUpdateStatus: workflowAssignedToMember !== false &&
-    (manager || (own && (row.workflowStatus !== 'done' || workflowCompletedByActor))) };
+    (manager || (own && (row.workflowStatus !== 'done' || workflowCompletedByActor || graceDay))) };
 }
 
 r.patch('/day/:date/members/:memberId/entries/:id/status', route(async (req, res, models, scope) => {
@@ -323,6 +323,7 @@ r.patch('/day/:date/members/:memberId/entries/:id/status', route(async (req, res
   enforce(!(await User.exists({ _id: memberId, role: 'super_admin' })));
   const entryId = idValue(req.params.id);
   const own = scope.own === memberId;
+  const graceDay = isStatusUpdateGraceDay(date);
   enforce(own || (!scope.monitorOnly && (req.user.role === 'manager' || includes(scope.members, memberId))));
   const { status, version } = req.body;
   if (!['incomplete', 'complete'].includes(status)) fail('Choose a valid status');
@@ -351,6 +352,7 @@ r.patch('/day/:date/members/:memberId/entries/:id/status', route(async (req, res
     if (task) {
       applyTaskTransition(task, { status: status === 'complete' ? 'done' : 'in_progress' }, {
         manager: !scope.monitorOnly && managedEntry(scope, entry), isAssignee: own, actorId: req.user._id,
+        allowAssigneeReopen: graceDay,
       });
       if (task.isModified()) await task.save({ session });
       entry.workflowStatus = task.status;
@@ -360,14 +362,14 @@ r.patch('/day/:date/members/:memberId/entries/:id/status', route(async (req, res
     }
     entry.incompleteReason = reason;
     if (doc.isModified()) {
-      markUnsent(doc);
+      if (!graceDay) markUnsent(doc);
       await doc.save({ session });
     }
     return doc;
   });
   const [live] = await projectWorkflowStatuses([submission.toObject()], req.user._id);
   const entry = live.entries.find((row) => String(row._id) === entryId);
-  res.json({ entry: statusEntry(entry, own, scope), version: submission.__v, awaitingSlack: !slackConfirmed(submission) });
+  res.json({ entry: statusEntry(entry, own, scope, graceDay), version: submission.__v, awaitingSlack: !slackConfirmed(submission) });
 }, false, true));
 
 async function reportRows(req, models, scope) {
@@ -394,10 +396,11 @@ async function reportRows(req, models, scope) {
   return documents.flatMap((doc) => {
     const own = doc.memberId === scope.own;
     const posted = slackConfirmed(doc);
+    const graceDay = isStatusUpdateGraceDay(doc.date);
     const entries = doc.entries.filter((entry) => (own ? visibleEntry(scope, entry) : managedEntry(scope, entry)) &&
       (!projectId || entry.projectId === projectId) &&
       (!req.query.status || (posted ? entry.status : 'incomplete') === req.query.status));
-    return entries.length ? [publicSubmission(doc, entries.map((entry) => statusEntry(entry, own, scope)))] : [];
+    return entries.length ? [publicSubmission(doc, entries.map((entry) => statusEntry(entry, own, scope, graceDay)))] : [];
   });
 }
 

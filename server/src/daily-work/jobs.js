@@ -1,7 +1,7 @@
 import { dailyModels } from './models.js';
 import { projectWorkflowStatuses } from './workflow-links.js';
 import { roster } from './access.js';
-import { clock, shiftDate } from './dates.js';
+import { clock, isStatusUpdateGraceDay, shiftDate } from './dates.js';
 import { leaveDates } from './leave.js';
 import { dailySubmissionText, firstSlackDelivery, postSlack, retrySlack, slackConfigured, slackConfirmed, slackPerson, statusReminderText } from './slack.js';
 import { loadEntryAutomation } from '../services/task-automation.js';
@@ -39,7 +39,11 @@ export async function missingSubmissions(models, date, { at = '23:59', shift, sc
   const { members, entries, leave } = await attendance(models, date, date, scope);
   const expected = members.filter((member) => eligible(member, date, leave, enrolledOnly) &&
     (!shift || member.shift === shift) && member.shiftStart <= at);
-  const submitted = new Set(entries.filter(slackConfirmed).map((entry) => entry.memberId));
+  const graceDay = isStatusUpdateGraceDay(date);
+  // An earlier Slack receipt also covers staff who updated their status before the exception went live.
+  const submitted = new Set(entries
+    .filter((entry) => slackConfirmed(entry) || (graceDay && (entry.slackTs || entry.firstSlackSentAt)))
+    .map((entry) => entry.memberId));
   return { expected: expected.length, missing: expected.filter((member) => !submitted.has(member.id)) };
 }
 
