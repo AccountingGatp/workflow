@@ -134,7 +134,7 @@ r.post('/mail/accounts/:id/sync', requireRole('super_admin'), ah(async (req, res
 
 /** Stops syncing and forgets the Google token. Stored mail and its history stay. */
 r.delete('/mail/accounts/:id', requireRole('super_admin'), ah(async (req, res) => {
-  const account = await MailAccount.findByIdAndUpdate(req.params.id, { status: 'disconnected', $unset: { refreshToken: 1, historyId: 1 } }, { new: true });
+  const account = await MailAccount.findByIdAndUpdate(req.params.id, { status: 'disconnected', $unset: { refreshToken: 1, historyId: 1, syncLease: 1, syncBatch: 1, syncPage: 1, syncTarget: 1, syncAfter: 1, syncFailures: 1 } }, { new: true });
   if (!account) throw new HttpError(404, 'Inbox not found');
   audit(req.user, 'mail.disconnect', { entity: 'MailAccount', entityId: account._id, summary: `Disconnected inbox ${account.email}` });
   res.json({ ok: true });
