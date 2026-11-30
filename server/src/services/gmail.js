@@ -51,6 +51,7 @@ async function tokenRequest(params) {
   const e = env();
   const res = await fetch(e.tokenUrl, {
     method: 'POST',
+    signal: AbortSignal.timeout(6000),
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ client_id: e.id, client_secret: e.secret, ...params }),
   });
@@ -69,11 +70,21 @@ async function accessToken(account) {
 
 async function gmail(token, path, options = {}) {
   const res = await fetch(`${env().api}/users/me${path}`, {
+    signal: AbortSignal.timeout(6000),
     ...options,
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', ...options.headers },
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(data.error?.message || `Gmail error ${res.status}`), { status: res.status });
+  if (!res.ok) {
+    const rateLimited = res.status === 429 || (res.status === 403 &&
+      (data.error?.errors?.some(({ reason }) => ['rateLimitExceeded', 'userRateLimitExceeded', 'quotaExceeded'].includes(reason)) ||
+        /quota exceeded|rate limit/i.test(data.error?.message || '')));
+    const retry = res.headers.get('retry-after');
+    const retryAt = retry && (/^\d+$/.test(retry) ? Date.now() + Number(retry) * 1000 : Date.parse(retry));
+    throw Object.assign(new Error(data.error?.message || `Gmail error ${res.status}`), {
+      status: res.status, rateLimited, retryAt,
+    });
+  }
   return data;
 }
 
@@ -172,60 +183,113 @@ async function storeMessage(account, raw, clients) {
   );
 }
 
-async function initialIds(token) {
-  const list = await gmail(token, `/messages?maxResults=${process.env.MAIL_INITIAL_MESSAGES || 200}&q=${encodeURIComponent('newer_than:30d')}`);
-  return (list.messages || []).map((x) => x.id).reverse();
+const minute = 60000;
+const batchSize = 25;
+const runBudget = 18000;
+
+async function nextBatch(account, token) {
+  if (account.historyId) {
+    const target = account.syncTarget || (await getProfile(token)).historyId;
+    const params = new URLSearchParams({ startHistoryId: account.historyId, historyTypes: 'messageAdded', maxResults: '25' });
+    if (account.syncPage) params.set('pageToken', account.syncPage);
+    try {
+      const history = await gmail(token, '/history?' + params);
+      const ids = (history.history || []).flatMap((row) => (row.messagesAdded || []).map((entry) => entry.message.id));
+      return { ids: [...new Set(ids)], target, nextPage: history.nextPageToken };
+    } catch (error) {
+      // An expired page token can be retried from the last committed history ID.
+      if (account.syncPage && error.status === 400) {
+        return nextBatch({ historyId: account.historyId, syncTarget: target }, token);
+      }
+      if (error.status !== 404) throw error;
+    }
+  }
+  const target = (await getProfile(token)).historyId;
+  const cap = Math.max(1, Math.min(500, Number.parseInt(process.env.MAIL_INITIAL_MESSAGES, 10) || 200));
+  const params = new URLSearchParams({ maxResults: String(cap), q: 'newer_than:30d' });
+  const result = await gmail(token, '/messages?' + params);
+  return { ids: (result.messages || []).map((message) => message.id).reverse(), target };
 }
 
-const syncing = new Set();
-
-export async function syncAccount(accountId) {
-  const id = String(accountId);
-  if (syncing.has(id)) return { skipped: true };
-  syncing.add(id);
-  const account = await MailAccount.findById(accountId);
+export async function syncAccount(accountId, deadline = Date.now() + runBudget) {
+  const now = new Date();
+  const lease = crypto.randomUUID();
+  const account = await MailAccount.findOneAndUpdate({
+    _id: accountId, status: { $ne: 'disconnected' },
+    $or: [{ syncAfter: null }, { syncAfter: { $lte: now } }],
+  }, { $set: { syncLease: lease, syncAfter: new Date(+now + 2 * minute) } }, { returnDocument: 'after' })
+    .select('+syncBatch +syncPage +syncTarget +syncFailures');
+  if (!account) return { skipped: true };
+  const guard = { _id: account._id, syncLease: lease, status: { $ne: 'disconnected' } };
+  let batch = account.syncBatch?.toObject();
+  let processed = 0;
+  let imported = 0;
   try {
     const token = await accessToken(account);
-    const profile = await getProfile(token);
-    let ids;
-    if (account.historyId) {
-      try {
-        ids = []; let pageToken;
-        do {
-          const h = await gmail(token, `/history?startHistoryId=${account.historyId}&historyTypes=messageAdded${pageToken ? `&pageToken=${pageToken}` : ''}`);
-          for (const row of h.history || []) for (const a of row.messagesAdded || []) ids.push(a.message.id);
-          pageToken = h.nextPageToken;
-        } while (pageToken);
-      } catch (e) {
-        if (e.status !== 404) throw e; // Google forgot this position: read recent mail again
-        ids = await initialIds(token);
-      }
-    } else ids = await initialIds(token);
-
-    const clients = await loadRules();
-    let imported = 0;
-    for (const mid of [...new Set(ids)]) {
-      try {
-        await storeMessage(account, await gmail(token, `/messages/${mid}?format=full`), clients);
-        imported += 1;
-      } catch (e) { if (e.status !== 404) throw e; } // deleted before we read it
+    if (!batch) {
+      batch = await nextBatch(account, token);
+      const saved = await MailAccount.updateOne(guard, { $set: { syncBatch: batch } });
+      if (!saved.matchedCount) return { skipped: true };
     }
-    account.historyId = profile.historyId;
-    account.status = 'active'; account.lastError = undefined; account.lastSyncAt = new Date();
-    await account.save();
-    return { imported };
-  } catch (e) {
-    account.status = 'error';
-    account.lastError = e.code === 'invalid_grant' ? 'Google access was removed. Connect this inbox again.' : e.message;
-    await account.save();
-    throw e;
-  } finally { syncing.delete(id); }
+    const candidates = batch.ids.slice(0, batchSize);
+    const stored = new Set(await MailMessage.distinct('gmailMessageId', { account: account._id, gmailMessageId: { $in: candidates } }));
+    const clients = await loadRules();
+    for (const messageId of candidates) {
+      if (Date.now() >= deadline) break;
+      if (!stored.has(messageId)) {
+        try {
+          await storeMessage(account, await gmail(token, `/messages/${encodeURIComponent(messageId)}?format=full`), clients);
+          imported++;
+        } catch (error) {
+          if (error.status !== 404) throw error; // deleted before it could be read
+        }
+      }
+      processed++;
+    }
+    const remaining = batch.ids.slice(processed);
+    const $set = { status: 'active', syncAfter: new Date(+now + 65000), syncFailures: 0 };
+    const $unset = { syncLease: 1, lastError: 1 };
+    if (remaining.length) {
+      $set.syncBatch = { ...batch, ids: remaining };
+    } else {
+      $unset.syncBatch = 1;
+      if (batch.nextPage) {
+        $set.syncPage = batch.nextPage;
+        $set.syncTarget = batch.target;
+      } else {
+        $set.historyId = batch.target;
+        $set.lastSyncAt = new Date();
+        $unset.syncPage = 1;
+        $unset.syncTarget = 1;
+      }
+    }
+    await MailAccount.updateOne(guard, { $set, $unset });
+    return { imported, partial: !!(remaining.length || batch.nextPage) };
+  } catch (error) {
+    const failures = (account.syncFailures || 0) + 1;
+    const retryAt = Math.max(Date.now() + minute * 2 ** Math.min(failures - 1, 5), error.retryAt || 0);
+    const $set = {
+      status: 'error', syncFailures: failures, syncAfter: new Date(retryAt),
+      lastError: error.rateLimited ? 'Gmail API limit reached. Workflow will retry automatically.' :
+        error.code === 'invalid_grant' ? 'Google access was removed. Connect this inbox again.' : error.message,
+    };
+    if (batch && processed) $set.syncBatch = { ...batch, ids: batch.ids.slice(processed) };
+    await MailAccount.updateOne(guard, { $set, $unset: { syncLease: 1 } });
+    if (error.rateLimited) return { imported, rateLimited: true };
+    throw error;
+  }
 }
 
 export async function syncAllAccounts() {
   if (!gmailConfigured() || !await mailEnabled()) return;
-  for (const a of await MailAccount.find({ status: { $ne: 'disconnected' } }).select('_id')) {
-    await syncAccount(a._id).catch((e) => console.error('Mail sync failed:', e.message));
+  const deadline = Date.now() + 35000;
+  const due = await MailAccount.find({
+    status: { $ne: 'disconnected' }, $or: [{ syncAfter: null }, { syncAfter: { $lte: new Date() } }],
+  }).select('_id').sort({ syncAfter: 1 }).lean();
+  for (const account of due) {
+    if (Date.now() >= deadline) break;
+    await syncAccount(account._id, Math.min(deadline, Date.now() + runBudget))
+      .catch((error) => console.error('Mail sync failed:', error.message));
   }
 }
 
