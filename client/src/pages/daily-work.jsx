@@ -421,7 +421,7 @@ function EntryEditor({ date, data }) {
         </div>
       </div>
       {remindToSend && <p id="daily-slack-reminder" className="daily-editor-feedback small muted">
-        Send to Slack or your work stays on the Incomplete list.
+        Send to Slack to submit your Daily Work.
       </p>}
       {atLimit && <div className="daily-editor-feedback small muted" role="status">Daily limit reached. Remove a task to add another.</div>}
       {(error || (submission?.delivery && submission.delivery !== 'skipped')) && <div className="daily-editor-feedback stack">
@@ -526,7 +526,6 @@ function EntryEditor({ date, data }) {
 }
 
 function StatusBadge({ entry }) {
-  if (entry.submission.awaitingSlack) return <Badge cls="b-warning">Awaiting Slack</Badge>;
   const label = entry.status === 'complete' ? 'Completed' : 'Incomplete';
   return <Badge cls={entry.status === 'complete' ? 'b-success' : 'b-warning'}>{label}</Badge>;
 }
@@ -582,8 +581,8 @@ function TaskStatusActions({ entry }) {
   </div>;
 }
 
-function TaskStatusTable({ entries, showMember = true }) {
-  const showActions = entries.some((entry) => entry.canUpdateStatus);
+function TaskStatusTable({ entries, showMember = true, readOnly }) {
+  const showActions = !readOnly && entries.some((entry) => entry.canUpdateStatus);
   return <div className="card table-wrap" role="region" aria-label="Daily task completion" tabIndex={0}>
     <table className="table daily-status-table">
       <thead><tr><th scope="col">Task</th><th scope="col">Project</th>{showMember && <th scope="col">Member</th>}<th scope="col">Date</th>
@@ -608,7 +607,7 @@ function TaskStatusTable({ entries, showMember = true }) {
   </div>;
 }
 
-function IncompleteByEmployee({ entries }) {
+function IncompleteByEmployee({ entries, readOnly }) {
   const groups = new Map();
   for (const entry of entries) {
     const { memberId, memberName } = entry.submission;
@@ -623,17 +622,16 @@ function IncompleteByEmployee({ entries }) {
         <Avatar name={memberName} size="sm" />
         <strong>{memberName}</strong>
         <span className="spacer" />
-        {tasks.some((entry) => entry.submission.awaitingSlack) && <Badge cls="b-warning">Awaiting Slack</Badge>}
         <Badge>{tasks.length} {tasks.length === 1 ? 'task' : 'tasks'}</Badge>
         <ChevronDown size={16} aria-hidden="true" />
       </summary>
-      <TaskStatusTable entries={tasks} showMember={false} />
+      <TaskStatusTable entries={tasks} showMember={false} readOnly={readOnly} />
     </details>)}
   </section>;
 }
 
-export function DailyTaskStatus({ date = today(), projectId }) {
-  return <DailyReports tab="status" date={date} fixedProjectId={projectId} />;
+export function DailyTaskStatus({ date = today(), projectId, readOnly }) {
+  return <DailyReports tab="status" date={date} fixedProjectId={projectId} readOnly={readOnly} />;
 }
 
 export function ProjectInsights({ projectId }) {
@@ -665,7 +663,7 @@ export function ProjectInsights({ projectId }) {
 }
 
 const reportViews = ['member', 'summary'];
-function DailyReports({ tab, date, setDate, openEntry, me, fixedProjectId }) {
+function DailyReports({ tab, date, setDate, openEntry, me, fixedProjectId, readOnly }) {
   const [from, setFrom] = useState(date);
   const [to, setTo] = useState(date);
   const [memberId, setMember] = useState('');
@@ -719,11 +717,11 @@ function DailyReports({ tab, date, setDate, openEntry, me, fixedProjectId }) {
       <ErrorBox error={error || slackError} />
     </div>
     {loading ? <Skeleton /> : data && (!entries.length ? <div className="card"><Empty title="No daily work matches these filters" /></div> :
-      tab === 'status' ? (status === 'incomplete' ? <IncompleteByEmployee entries={entries} /> : <TaskStatusTable entries={entries} />) : tab === 'summary' ? <>
+      tab === 'status' ? (status === 'incomplete' ? <IncompleteByEmployee entries={entries} readOnly={readOnly} /> : <TaskStatusTable entries={entries} readOnly={readOnly} />) : tab === 'summary' ? <>
         <div className="daily-metrics">
           <div className="card daily-card"><span>Logged hours</span><strong>{totalHours(entries)}</strong></div>
           <div className="card daily-card"><span>Tasks</span><strong>{entries.length}</strong></div>
-          <div className="card daily-card"><span>Completed tasks</span><strong>{entries.filter((entry) => entry.status === 'complete' && !entry.submission.awaitingSlack).length}</strong></div>
+          <div className="card daily-card"><span>Completed tasks</span><strong>{entries.filter((entry) => entry.status === 'complete').length}</strong></div>
         </div>
         <div className="card table-wrap"><table className="table"><thead><tr><th>Project</th><th>Tasks</th><th>Hours</th></tr></thead>
           <tbody>{Array.from(projects, ([id, group]) => <tr key={id}><td>{group.name}</td><td>{group.count}</td><td>{hours(group.hours)}</td></tr>)}</tbody></table></div>
@@ -832,7 +830,7 @@ export default function DailyWork() {
     </nav>
     {tab === 'entry' && (day.error ? <ErrorBox error={day.error} /> : day.loading || day.data?.date !== date ? <Skeleton /> :
       <EntryEditor key={date} date={date} data={day.data} />)}
-    {tab === 'status' && <DailyTaskStatus date={date} />}
+    {tab === 'status' && <DailyTaskStatus date={date} readOnly />}
     {reportViews.includes(tab) && <DailyReports tab={tab} date={date} setDate={setDate} openEntry={() => choose('entry')} me={user._id} />}
     {tab === 'missing' && <Missing date={date} preview={can.super ? preview : undefined} />}
   </div>;
