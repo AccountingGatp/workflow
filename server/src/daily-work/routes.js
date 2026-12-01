@@ -395,11 +395,10 @@ async function reportRows(req, models, scope) {
   const documents = await projectWorkflowStatuses(await models.Submission.find(filter).sort({ date: -1, memberName: 1 }).lean(), req.user._id);
   return documents.flatMap((doc) => {
     const own = doc.memberId === scope.own;
-    const posted = slackConfirmed(doc);
     const graceDay = isStatusUpdateGraceDay(doc.date);
     const entries = doc.entries.filter((entry) => (own ? visibleEntry(scope, entry) : managedEntry(scope, entry)) &&
       (!projectId || entry.projectId === projectId) &&
-      (!req.query.status || (posted ? entry.status : 'incomplete') === req.query.status));
+      (!req.query.status || entry.status === req.query.status));
     return entries.length ? [publicSubmission(doc, entries.map((entry) => statusEntry(entry, own, scope, graceDay)))] : [];
   });
 }

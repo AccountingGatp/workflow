@@ -178,6 +178,7 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
     assert.equal(posted.delivery, 'sent');
     assert.equal(posted.slackPosted, true);
     assert.equal(posted.awaitingSlack, false);
+    assert.equal((await request(lead, `/reports?from=${date}&status=incomplete`)).submissions[0].entries[0].status, 'incomplete');
     assert.ok(!(await request(lead, `/missing/${date}`)).missing.some(({ id }) => id === String(employee._id)));
     assert.equal(calls[0].thread_ts, undefined);
     assert.match(calls[0].text, /^<@U123TEST> Employee: employee/);
@@ -192,8 +193,10 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
     assert.equal(changed.slackPosted, true);
     assert.equal(changed.awaitingSlack, true);
     assert.equal((await request(lead, `/missing/${date}`)).missing.some(({ id }) => id === String(employee._id)), !graceDay);
-    assert.equal((await request(lead, `/reports?from=${date}&status=complete`)).submissions.length, 0);
-    assert.equal((await request(lead, `/reports?from=${date}&status=incomplete`)).submissions[0].awaitingSlack, true);
+    const completedBeforeSlack = await request(lead, `/reports?from=${date}&status=complete`);
+    assert.equal(completedBeforeSlack.submissions[0].entries[0].status, 'complete');
+    assert.equal(completedBeforeSlack.submissions[0].awaitingSlack, true);
+    assert.equal((await request(lead, `/reports?from=${date}&status=incomplete`)).submissions.length, 0);
     assert.equal(calls.length, 1);
     const updated = await send(employee, date, changed.version);
     assert.equal(calls[1].thread_ts, '1.000001');
@@ -234,7 +237,7 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
     assert.equal(completed.entry.incompleteReason, undefined);
     assert.equal(completed.entry.status, 'complete');
     assert.equal(completed.awaitingSlack, !graceDay);
-    assert.equal((await request(lead, `/reports?from=${date}&status=complete`)).submissions.length, graceDay ? 1 : 0);
+    assert.equal((await request(lead, `/reports?from=${date}&status=complete`)).submissions.length, 1);
     assert.equal((await request(lead, `/missing/${date}`)).missing.some(({ id }) => id === String(employee._id)), !graceDay);
     assert.equal((await request(employee, `/day/${date}`)).submission.entries[0].status, 'complete');
     assert.equal((await request(other, `/reports?from=${date}`)).submissions.length, 0);
@@ -429,7 +432,7 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
     failSlack = false;
     assert.equal(failed.delivery, 'failed');
     assert.equal(failed.awaitingSlack, true);
-    assert.equal((await request(lead, `/reports?from=${emptyDate}&status=complete`)).submissions.length, 0);
+    assert.equal((await request(lead, `/reports?from=${emptyDate}&status=complete`)).submissions.length, 1);
     await (await dailyModels()).Submission.updateOne({ _id: failed.id }, { $set: { deliveryAfter: new Date(0) } });
     const delivered = await send(employee, emptyDate, failed.version);
     assert.equal(delivered.awaitingSlack, false);
