@@ -54,7 +54,7 @@ export default function Layout({ mailEnabled }) {
       {open && <div className="scrim" onClick={() => setOpen(false)} />}
       <nav className={`sidebar ${open ? 'open' : ''}`} aria-label="Main">
         <div className="brand"><BrandName /></div>
-        {!can.super && !can.hr && item('/', CheckSquare, 'My work')}
+        {!can.super && item(can.hr ? '/my-work' : '/', CheckSquare, 'My work')}
         {item('/daily-work', CalendarCheck, 'Daily Work')}
         {(can.manage || can.hr) && item('/overview', LayoutDashboard, 'Overview')}
         {mailEnabled && item('/mail', MailIcon, 'Mail')}

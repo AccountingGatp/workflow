@@ -9,13 +9,13 @@ import { DailyTaskStatus } from './daily-work.jsx';
 /* ---------- My work (every role) ---------- */
 
 export function MyWork() {
-  const { user } = useAuth();
+  const { user, can } = useAuth();
   const hour = new Date().getHours();
   return <>
     <PageHead title={`Good ${hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : 'evening'}, ${user.name.split(' · ').pop().split(' ')[0]}`} />
     <section className="stack" aria-labelledby="my-work-task-status">
       <h2 id="my-work-task-status">Daily task completion</h2>
-      <DailyTaskStatus />
+      <DailyTaskStatus memberId={can.hr ? user._id : undefined} />
     </section>
   </>;
 }

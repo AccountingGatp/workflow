@@ -48,6 +48,7 @@ function WorkflowRoutes({ can }) {
       <Routes>
         <Route element={<Layout mailEnabled={mailEnabled} />}>
           <Route index element={can.super || can.hr ? <Navigate to="/overview" replace /> : <MyWork />} />
+          <Route path="my-work" element={guard(can.hr, <MyWork />)} />
           <Route path="daily-work" element={<DailyWork />} />
           <Route path="automations" element={<Automations />} />
           <Route path="overview" element={guard(can.manage || can.hr, <Overview />)} />

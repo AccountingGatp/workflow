@@ -630,8 +630,8 @@ function IncompleteByEmployee({ entries, readOnly }) {
   </section>;
 }
 
-export function DailyTaskStatus({ date = today(), projectId, readOnly }) {
-  return <DailyReports tab="status" date={date} fixedProjectId={projectId} readOnly={readOnly} />;
+export function DailyTaskStatus({ date = today(), projectId, memberId, readOnly }) {
+  return <DailyReports tab="status" date={date} fixedProjectId={projectId} fixedMemberId={memberId} readOnly={readOnly} />;
 }
 
 export function ProjectInsights({ projectId }) {
@@ -663,7 +663,7 @@ export function ProjectInsights({ projectId }) {
 }
 
 const reportViews = ['member', 'summary'];
-function DailyReports({ tab, date, setDate, openEntry, me, fixedProjectId, readOnly }) {
+function DailyReports({ tab, date, setDate, openEntry, me, fixedProjectId, fixedMemberId, readOnly }) {
   const [from, setFrom] = useState(date);
   const [to, setTo] = useState(date);
   const [memberId, setMember] = useState('');
@@ -672,7 +672,7 @@ function DailyReports({ tab, date, setDate, openEntry, me, fixedProjectId, readO
   const [sending, setSending] = useState(false);
   const [slackError, setSlackError] = useState(null);
   const toast = useToast();
-  const query = new URLSearchParams({ from, to, memberId, projectId: fixedProjectId || projectId, status: tab === 'status' ? status : '' }).toString();
+  const query = new URLSearchParams({ from, to, memberId: fixedMemberId || memberId, projectId: fixedProjectId || projectId, status: tab === 'status' ? status : '' }).toString();
   const report = useDailyWorkReportQuery(query, { refetchOnMountOrArgChange: true });
   const { error } = report;
   const allowed = ![401, 403].includes(error?.status);
@@ -701,9 +701,9 @@ function DailyReports({ tab, date, setDate, openEntry, me, fixedProjectId, readO
       <div className="row-wrap daily-controls">
         <DateField label="From date" value={from} onChange={(date) => { setFrom(date); if (date > to) setTo(date); }} />
         <DateField label="To date" value={to} onChange={setTo} />
-        <label className="field"><span>Member</span><select className="select" value={memberId} onChange={(event) => setMember(event.target.value)}>
+        {!fixedMemberId && <label className="field"><span>Member</span><select className="select" value={memberId} onChange={(event) => setMember(event.target.value)}>
           <option value="">All available members</option>{filterOptions?.members.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}
-        </select></label>
+        </select></label>}
         {!fixedProjectId && <label className="field"><span>Project</span><select className="select" value={projectId} onChange={(event) => setProject(event.target.value)}>
           <option value="">All projects</option>{filterOptions?.projects.map((project) => <option key={project._id} value={project._id}>{project.name}</option>)}
         </select></label>}
