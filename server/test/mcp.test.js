@@ -154,6 +154,10 @@ test('Workflow MCP negotiates scoped OAuth connections and enforces task permiss
     const writeDenied = await readClient.callTool({ name: 'create_task', arguments: draft });
     assert.equal(writeDenied.isError, true);
     assert.ok((await readClient.callTool({ name: 'create_project', arguments: { name: 'Blocked project' } })).isError);
+    assert.ok((await readClient.callTool({ name: 'update_master_task_assignment', arguments: {
+      client: String(fixture._id), project: String(project._id),
+      masterTaskId: masterTasks.structuredContent.items[0]._id, employeeIds: [String(employee._id)],
+    } })).isError);
     assert.equal(await Task.countDocuments(), 0);
     await readClient.close();
     assert.equal((await postToken({ grant_type: 'refresh_token', refresh_token: read.refresh_token, scope: 'workflow:read workflow:write' })).status, 400);
@@ -208,6 +212,23 @@ test('Workflow MCP negotiates scoped OAuth connections and enforces task permiss
     assert.equal(scheduled.structuredContent.items[0].automationCode, 'YTA');
     assert.ok((await writer.callTool({ name: 'create_recurring_task', arguments: args })).isError);
     assert.equal(await TaskTemplate.countDocuments({ masterItem: masterId }), 1);
+    const eligible = await writer.callTool({ name: 'list_master_task_assignees', arguments: payroll });
+    assert.ok(eligible.structuredContent.employees.some(({ _id }) => _id === String(employee._id)));
+    const assignment = { ...payroll, masterTaskId: masterId };
+    await ProjectWorkItem.updateOne({ _id: masterId }, { $set: { responsible: 'Old source name' } });
+    const changed = await writer.callTool({ name: 'update_master_task_assignment', arguments: {
+      ...assignment, employeeIds: [String(employee._id), String(manager._id)],
+    } });
+    assert.ok(!changed.isError, JSON.stringify(changed));
+    assert.deepEqual(changed.structuredContent.masterTask.assignedEmployees.map(({ id }) => id), [String(employee._id), String(manager._id)]);
+    assert.equal(changed.structuredContent.masterTask.weeklyHours, '3 h weekly');
+    assert.equal(changed.structuredContent.masterTask.frequency, 'Weekly');
+    assert.equal(changed.structuredContent.masterTask.automationCode, 'YTA');
+    assert.equal(changed.structuredContent.masterTask.responsible, undefined);
+    assert.deepEqual((await TaskTemplate.findById(templateId)).assignees, []);
+    assert.equal(await ProjectWorkItem.countDocuments({ project: payrollProject, title: 'Check payroll' }), 1);
+    const unassigned = await writer.callTool({ name: 'update_master_task_assignment', arguments: { ...assignment, employeeIds: [] } });
+    assert.deepEqual(unassigned.structuredContent.masterTask.assignedEmployees, []);
 
     const created = await writer.callTool({ name: 'create_task', arguments: draft });
     assert.ok(!created.isError, JSON.stringify(created));

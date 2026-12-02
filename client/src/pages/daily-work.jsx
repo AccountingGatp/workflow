@@ -378,7 +378,7 @@ function EntryEditor({ date, data }) {
                   <span className="daily-status">{period}</span>
                   <span>{limit ? `${hours(remaining)} h left of ${hours(limit.hours)} h` : 'Hour limit not set'}</span>
                 </div>}
-                {!item.canLog && <span className="small muted">Assigned to {item.responsible || 'another employee'}</span>}
+                {!item.canLog && <span className="small muted">Assigned to another employee</span>}
               </div>
               <button type="button" className="btn btn-tonal btn-sm" aria-label={`Add ${item.title}`}
                 disabled={!item.canLog || busy || atLimit || remaining === 0} onClick={() => add(item)}>

@@ -1,7 +1,7 @@
 import { ProjectWorkItem, User } from '../models/index.js';
 import { HttpError } from '../middleware/auth.js';
 import { visibleProjectDirectory } from '../routes/projects.js';
-import { superAdminIds } from '../services/access.js';
+import { withMasterAssignees } from '../routes/project-work.js';
 import { loadEntryAutomation, automationCode, clientSpecificTaskTitle, entryAutomationCode } from '../services/task-automation.js';
 import { dailyModels } from '../daily-work/models.js';
 import { clock, dateValue, shiftDate } from '../daily-work/dates.js';
@@ -31,16 +31,13 @@ export async function listMasterTasks(user, { client, project, automation, page 
     filter.automationStatus = { $ne: true };
     filter.title = automation === 'N/A' ? clientSpecificTaskTitle : { $not: clientSpecificTaskTitle };
   }
-  const [items, total, adminIds] = await Promise.all([
+  const [items, total] = await Promise.all([
     ProjectWorkItem.find(filter).select('-sourceKey -__v -automated').sort({ project: 1, title: 1, _id: 1 })
       .skip((page - 1) * pageSize).limit(pageSize).lean(),
     ProjectWorkItem.countDocuments(filter),
-    superAdminIds(),
   ]);
-  const admins = new Set(adminIds.map(String));
-  return { items: items.map(({ automationStatus, ...item }) => ({
+  return { items: (await withMasterAssignees(items)).map(({ automationStatus, ...item }) => ({
     ...item,
-    ...(admins.has(String(item.responsibleUser)) && { responsible: undefined, responsibleUser: undefined }),
     projectName: byProject.get(String(item.project)),
     clientName: directory.clientInfo.get(String(item.client))?.standaloneProject ? undefined :
       directory.clientInfo.get(String(item.client))?.name,

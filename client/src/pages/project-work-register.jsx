@@ -5,8 +5,7 @@ import { ErrorBox, Modal, Skeleton } from '../ui.jsx';
 
 const initial = {
   title: '', category: '', frequency: '', executionDay: '',
-  responsibleUser: '',
-  responsible: '', weeklyHours: '', software: '', automationStatus: null, reminder: '', notes: '',
+  weeklyHours: '', software: '', automationStatus: null, reminder: '', notes: '',
   links: [],
 };
 const automationLabels = { A: 'Automated', YTA: 'Yet to automate', 'N/A': 'Not applicable' };
@@ -20,6 +19,7 @@ function WorkEditor({ item, clientId, projectId, onSaved, onClose }) {
   const [f, setF] = useState(() => item ? {
     ...initial, ...item, automationStatus: item.automationStatus, links: (item.links || []).map(l => ({ label: l.label, url: l.url })),
   } : { ...initial });
+  const [assigned, setAssigned] = useState(() => item?.assignedEmployees || []);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   const toast = useToast();
@@ -42,7 +42,13 @@ function WorkEditor({ item, clientId, projectId, onSaved, onClose }) {
     setSaving(true);
     try {
       const path = basePath(clientId, projectId) + (editing ? '/' + item._id : '');
-      await api(path, { method: editing ? 'PATCH' : 'POST', body: { ...f, automationStatus: !editing || f.automationStatus !== item.automationStatus ? f.automationStatus : undefined, links } });
+      const employeeIds = assigned.map(({ id }) => id);
+      const previousIds = item?.assignedEmployees?.map(({ id }) => id) || [];
+      const assignmentChanged = employeeIds.length !== previousIds.length || employeeIds.some((id, index) => id !== previousIds[index]);
+      await api(path, { method: editing ? 'PATCH' : 'POST', body: {
+        ...f, responsibleUsers: assignmentChanged ? employeeIds : undefined,
+        automationStatus: !editing || f.automationStatus !== item.automationStatus ? f.automationStatus : undefined, links,
+      } });
       toast(editing ? 'Task details and links updated' : 'Project task added');
       onSaved();
     } catch (err) { setError(err); } finally { setSaving(false); }
@@ -56,15 +62,22 @@ function WorkEditor({ item, clientId, projectId, onSaved, onClose }) {
       <div className="grid grid-2">
         {field('category','Category (optional)')}
         <label className="stack" style={{ gap: 4 }}>
-          <strong className="small">Assigned employee (existing Workflow account)</strong>
-          <select className="select" value={f.responsibleUser || ''} onChange={e => set('responsibleUser', e.target.value)}>
-            <option value="">Not assigned / source only</option>
-            {f.responsibleUser && !activePeople.some((person) => person._id === f.responsibleUser) &&
-              <option value={f.responsibleUser}>{f.responsible || 'Current assignee'}</option>}
-            {activePeople.map(person => <option key={person._id} value={person._id}>{person.name} · {person.email}</option>)}
+          <strong className="small">Assigned Employee</strong>
+          <select className="select" value="" disabled={assigned.length >= 25} onChange={e => {
+            const person = activePeople.find(({ _id }) => _id === e.target.value);
+            if (person) setAssigned(old => [...old, { id: person._id, name: person.name }]);
+          }}>
+            <option value="">{assigned.length ? 'Add another employee' : 'Select an employee'}</option>
+            {activePeople.filter(person => !assigned.some(({ id }) => id === person._id))
+              .map(person => <option key={person._id} value={person._id}>{person.name} · {person.email}</option>)}
           </select>
-          <span className="small muted">Source owner: {f.responsible || 'Not specified'}. Changing this register does not change an existing recurring schedule; edit the schedule separately.</span>
         </label>
+        {assigned.length > 0 && <div className="row-wrap" aria-label="Assigned employees">
+          {assigned.map(({ id, name }) => <button key={id} type="button" className="btn btn-outline btn-sm"
+            aria-label={`Remove ${name} from this task`} onClick={() => setAssigned(old => old.filter(person => person.id !== id))}>
+            {name} ×
+          </button>)}
+        </div>}
         <label className="stack" style={{ gap: 4 }}>
           <strong className="small">Frequency</strong>
           <select className="select" value={f.frequency || ''} onChange={e => set('frequency', e.target.value)}>
@@ -119,7 +132,7 @@ export default function ProjectWorkRegister({ clientId, projectId }) {
   const data = register.data || [];
   const options = [...new Set(data.map(d => d.frequency).filter(Boolean))].sort();
   const filtered = useMemo(() => data.filter(d => {
-    const text = [d.title,d.category,d.responsible,d.software,d.notes].join(' ').toLowerCase();
+    const text = [d.title,d.category,...(d.assignedEmployees || []).map(({ name }) => name),d.software,d.notes].join(' ').toLowerCase();
     return text.includes(q.toLowerCase()) && (frequency === 'all' || d.frequency === frequency);
   }), [data,q,frequency]);
   const archive = async item => {
@@ -151,7 +164,7 @@ export default function ProjectWorkRegister({ clientId, projectId }) {
         <tbody>{filtered.map(item => <tr key={item._id}>
           <td><strong>{item.title}</strong>
             {item.category === 'Payroll' && <div className="small muted">Payroll</div>}
-            <div className="small muted" style={{ marginTop: 5 }}>{item.responsible ? 'Owner: ' + item.responsible : 'Owner not specified'}{item.responsibleUser ? ' · Workflow account linked' : ' · No account assigned'}</div>
+            <div className="small muted" style={{ marginTop: 5 }}>{item.assignedEmployees?.length ? `Assigned to ${item.assignedEmployees.map(({ name }) => name).join(', ')}` : 'Unassigned'}</div>
             <div className="small" style={{ marginTop: 5, color: item.scheduledTemplate ? 'var(--success)' : 'var(--text-3)' }}>{item.scheduledTemplate ? 'Scheduled · appears in My Work' : 'Master list only · no dated assignment'}</div>
             <span className="small muted">{item.automationCode} — {automationLabels[item.automationCode]}</span>
             {item.notes && <div className="small muted" style={{ marginTop: 4 }}>{item.notes}</div>}

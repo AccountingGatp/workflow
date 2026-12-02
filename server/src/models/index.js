@@ -176,6 +176,7 @@ const workItemSchema = new Schema({
   category: String,
   responsible: String,
   responsibleUser: ref('User'),
+  responsibleUsers: { type: [Schema.Types.ObjectId], ref: 'User', default: undefined },
   scheduledTemplate: ref('TaskTemplate'),
   weeklyHours: String,
   frequency: String,
@@ -191,6 +192,8 @@ const workItemSchema = new Schema({
 workItemSchema.index({ project: 1, sourceKey: 1 }, { unique: true, partialFilterExpression: { sourceKey: { $type: 'string' } } });
 workItemSchema.index({ project: 1, title: 1 });
 export const ProjectWorkItem = model('ProjectWorkItem', workItemSchema, 'project_work_items');
+export const masterAssigneeIds = (item) => item?.responsibleUsers ??
+  (item?.responsibleUser ? [item.responsibleUser] : []);
 
 export const TaskTemplate = model('TaskTemplate', new Schema({
   project: ref('ClientProject'),

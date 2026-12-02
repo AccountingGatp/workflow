@@ -1,5 +1,5 @@
 import { Types } from 'mongoose';
-import { Client, ClientProject, ProjectWorkItem, Task, TaskTemplate } from '../models/index.js';
+import { Client, ClientProject, ProjectWorkItem, Task, TaskTemplate, masterAssigneeIds } from '../models/index.js';
 import { HttpError } from '../middleware/auth.js';
 import { matches, materializeOccurrence } from '../services/recurrence.js';
 import { clock, shiftDate } from './dates.js';
@@ -94,7 +94,7 @@ function masterScheduledOn(item, day) {
 export async function listClientWork(projects, user, date, session, catalog = []) {
   const ids = projects.map((project) => project.workflowProjectId).filter(Boolean);
   const items = await ProjectWorkItem.find({ project: { $in: ids }, active: { $ne: false } })
-    .select('project client title responsible responsibleUser weeklyHours frequency notes executionDay scheduledTemplate').sort('title').session(session || null).lean();
+    .select('project client title responsible responsibleUser responsibleUsers weeklyHours frequency notes executionDay scheduledTemplate').sort('title').session(session || null).lean();
   const templates = items.length ? await TaskTemplate.find({ active: true, $or: [
     { masterItem: { $in: items.map((item) => item._id) } },
     { _id: { $in: items.map((item) => item.scheduledTemplate).filter(Boolean) } },
@@ -122,8 +122,10 @@ export async function listClientWork(projects, user, date, session, catalog = []
       (template && String(task.template) === String(template._id)));
     const dueToday = date && occurrences.find((task) => clock(task.dueDate).date === date);
     const task = dueToday || (date && occurrences.find((task) => occurrenceMatches(task, range, memberId)));
-    const assigned = item.responsibleUser ? String(item.responsibleUser) === memberId :
-      Boolean(item.responsible && taskName(item.responsible) === taskName(user.name));
+    const assignees = masterAssigneeIds(item).map(String);
+    const legacyMatch = item.responsibleUsers === undefined && !item.responsibleUser &&
+      item.responsible && taskName(item.responsible) === taskName(user.name);
+    const assigned = assignees.includes(memberId) || Boolean(legacyMatch);
     const suggested = !user.directAssignmentsPaused && date && (dueToday
       ? !['done', 'pending_review'].includes(dueToday.status)
       : template
@@ -133,8 +135,8 @@ export async function listClientWork(projects, user, date, session, catalog = []
         : !item.scheduledTemplate && assigned && masterScheduledOn(item, calendarDay) && !['done', 'pending_review'].includes(task?.status));
     return {
       id: String(item._id), projectId, title: item.title,
-      description: item.notes, responsible: item.responsible, frequency: item.frequency, ...settings, period,
-      occurrence: taskDetail(task), occurrenceDueToday: Boolean(dueToday), suggested: Boolean(suggested), canLog: !!user.directAssignmentsPaused || !item.responsibleUser || String(item.responsibleUser) === String(user._id) || !!task,
+      description: item.notes, frequency: item.frequency, ...settings, period,
+      occurrence: taskDetail(task), occurrenceDueToday: Boolean(dueToday), suggested: Boolean(suggested), canLog: !!user.directAssignmentsPaused || !assignees.length || assigned || !!task,
     };
   });
 }
@@ -254,7 +256,8 @@ export async function saveWorkflowEntry({ user, models, project, row, existing, 
   }
   if (!task && !master && !row.catalogId) return;
   if (!task) {
-    if (!selfSelected && master?.responsibleUser && String(master.responsibleUser) !== memberId) {
+    const assignees = masterAssigneeIds(master).map(String);
+    if (!selfSelected && assignees.length && !assignees.includes(memberId)) {
       throw new HttpError(403, 'This client task is assigned to another employee');
     }
     task = new Task({
