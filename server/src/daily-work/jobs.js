@@ -1,9 +1,9 @@
 import { dailyModels } from './models.js';
 import { projectWorkflowStatuses } from './workflow-links.js';
 import { roster } from './access.js';
-import { clock, isStatusUpdateGraceDay, shiftDate } from './dates.js';
+import { clock, shiftDate } from './dates.js';
 import { leaveDates } from './leave.js';
-import { dailySubmissionText, firstSlackDelivery, postSlack, retrySlack, slackConfigured, slackConfirmed, slackPerson, statusReminderText } from './slack.js';
+import { dailySubmissionText, firstSlackDelivery, postSlack, retrySlack, slackConfigured, slackPerson, statusReminderText } from './slack.js';
 import { loadEntryAutomation } from '../services/task-automation.js';
 import { statusReminders, validTime } from './settings.js';
 
@@ -39,11 +39,8 @@ export async function missingSubmissions(models, date, { at = '23:59', shift, sc
   const { members, entries, leave } = await attendance(models, date, date, scope);
   const expected = members.filter((member) => eligible(member, date, leave, enrolledOnly) &&
     (!shift || member.shift === shift) && member.shiftStart <= at);
-  const graceDay = isStatusUpdateGraceDay(date);
-  // An earlier Slack receipt also covers staff who updated their status before the exception went live.
-  const submitted = new Set(entries
-    .filter((entry) => slackConfirmed(entry) || (graceDay && (entry.slackTs || entry.firstSlackSentAt)))
-    .map((entry) => entry.memberId));
+  // Later edits can need a Slack update without undoing the original submission.
+  const submitted = new Set(entries.filter(firstSlackDelivery).map((entry) => entry.memberId));
   return { expected: expected.length, missing: expected.filter((member) => !submitted.has(member.id)) };
 }
 
@@ -79,7 +76,7 @@ async function weeklyText(models, date) {
   let checked = 0;
   for (const entry of entries) {
     const member = byMember.get(entry.memberId);
-    if (!member || !slackConfirmed(entry) || !eligible(member, entry.date, leave)) continue;
+    if (!member || !eligible(member, entry.date, leave)) continue;
     const sentAt = firstSlackDelivery(entry);
     if (!sentAt) continue;
     const deadline = member.shiftStart > deadlines[member.shift] ? member.shiftStart : deadlines[member.shift];
@@ -108,23 +105,15 @@ async function incompleteText(models, date) {
   const data = await attendance(models, date);
   const members = data.members.filter((member) => eligible(member, date, data.leave));
   const people = new Map(members.map((member) => [member.id, member]));
-  const submissions = data.entries.filter((doc) => people.has(doc.memberId));
-  const unsent = submissions.filter((doc) => !slackConfirmed(doc));
-  const posted = submissions.filter(slackConfirmed);
+  const posted = data.entries.filter((doc) => people.has(doc.memberId) && firstSlackDelivery(doc));
   const rows = (await projectWorkflowStatuses(posted)).map((doc) => ({ ...doc, entries: doc.entries.filter((row) => row.status === 'incomplete' && row.workflowStatus !== 'pending_review') }))
     .filter((doc) => doc.entries.length);
   const heading = `:warning: *Incomplete Tasks Report*\nDate: ${date}`;
-  if (!submissions.length) return `${heading}\n\nNo eligible Daily Work submissions to check.`;
-  if (!rows.length && !unsent.length) return `${heading}\n\n:white_check_mark: No incomplete tasks reported.`;
+  if (!posted.length) return `${heading}\n\nNo eligible Daily Work submissions to check.`;
+  if (!rows.length) return `${heading}\n\n:white_check_mark: No incomplete tasks reported.`;
   const automation = await loadEntryAutomation(rows);
-  const awaiting = unsent.length ? [`*Daily Work awaiting Slack submission*
-${unsent
-    .map(({ memberId }) => people.get(memberId))
-    .sort((a, b) => a.name.localeCompare(b.name))
-    .map((member) => `• ${slackPerson(member.name, member.slackUserId)}`).join('\n')}
-Open Daily Work and select *Send to Slack*.`] : [];
-  return [heading, ...awaiting, ...rows.map((row) => dailySubmissionText(row, people.get(row.memberId).slackUserId, true, automation)),
-    ...(rows.length ? ['Please complete or update these tasks and contact your project manager if you need help.'] : [])].join('\n\n');
+  return [heading, ...rows.map((row) => dailySubmissionText(row, people.get(row.memberId).slackUserId, true, automation)),
+    'Please complete or update these tasks and contact your project manager if you need help.'].join('\n\n');
 }
 
 async function sendScheduled(models, key, now, compose) {
