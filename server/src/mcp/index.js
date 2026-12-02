@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { ah, HttpError } from '../middleware/auth.js';
 import { listTasks, createTask, updateTask, deleteTask, listRecurringTasks, updateRecurringAssignments, createRecurringTask } from '../routes/work.js';
 import { listProjects, createProject } from '../routes/projects.js';
-import { createMasterTask } from '../routes/project-work.js';
+import { assignMasterTask, createMasterTask, listMasterTaskAssignees, withMasterAssignees } from '../routes/project-work.js';
 import { listDailyWork, listLeave, listMasterTasks, withTaskAutomation } from './reads.js';
 import { dateValue } from '../daily-work/dates.js';
 import { automationCode as codeForTask, automationCodes, clientSpecificTaskTitle } from '../services/task-automation.js';
@@ -44,9 +44,22 @@ const tools = [
   },
   {
     name: 'list_master_tasks', title: 'Read project master tasks',
-    description: 'Read visible project master tasks, owners, frequencies, estimated hours, instructions and links. Filter by client, project or automation status: A automated, YTA yet to automate, N/A client-specific and not automated.',
+    description: 'Read visible project master tasks, assigned employees, frequencies, estimated hours, instructions and links. Filter by client, project or automation status: A automated, YTA yet to automate, N/A client-specific and not automated.',
     inputSchema: { client: id.optional(), project: id.optional(), automation: z.enum(automationCodes).optional(), page, pageSize },
     run: listMasterTasks,
+  },
+  {
+    name: 'list_master_task_assignees', title: 'List eligible master task employees',
+    description: 'Find Workflow employee IDs by name or email for assigning tasks in a project you can edit.',
+    inputSchema: { client: id, project: id },
+    run: async (user, { client, project }) => ({ employees: await listMasterTaskAssignees(user, client, project) }),
+  },
+  {
+    name: 'update_master_task_assignment', title: 'Assign an existing master task', write: true,
+    description: 'Replace employee assignments on an existing master task by exact ID. Use employee account IDs. An empty list unassigns the task. Preserves frequency, hours, automation status, recurring templates and past work.',
+    inputSchema: { client: id, project: id, masterTaskId: id, employeeIds: ids },
+    run: async (user, { client, project, masterTaskId, employeeIds }) =>
+      ({ masterTask: await assignMasterTask(user, client, project, masterTaskId, employeeIds) }),
   },
   {
     name: 'list_leave', title: 'Read employee leave',
@@ -66,16 +79,17 @@ const tools = [
     inputSchema: {
       client: id, project: id, title: z.string().trim().min(1).max(180), frequency: z.string().trim().min(1).max(100).optional(),
       weeklyHours: z.string().trim().max(100).optional(), executionDay: z.string().trim().max(100).optional(),
-      notes: z.string().max(3000).optional(), responsibleUser: id.optional(), automationCode: z.enum(automationCodes).optional(),
+      notes: z.string().max(3000).optional(), responsibleUser: id.optional(), employeeIds: ids.optional(), automationCode: z.enum(automationCodes).optional(),
     },
-    run: async (user, { client, project, automationCode, ...task }) => {
+    run: async (user, { client, project, automationCode, employeeIds, ...task }) => {
       if (automationCode === 'N/A' && !clientSpecificTaskTitle.test(task.title)) {
         throw new HttpError(400, 'N/A applies to Client Specific Task entries');
       }
       const masterTask = await createMasterTask(user, client, project, {
-        ...task, automationStatus: automationCode && automationCode === 'A',
+        ...task, responsibleUsers: employeeIds, automationStatus: automationCode && automationCode === 'A',
       });
-      return { masterTask: { ...masterTask.toObject(), automationCode: codeForTask(masterTask) } };
+      const [item] = await withMasterAssignees([masterTask.toObject()]);
+      return { masterTask: { ...item, automationCode: codeForTask(masterTask) } };
     },
   },
   {

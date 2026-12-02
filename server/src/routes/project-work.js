@@ -1,9 +1,9 @@
 import { Router } from 'express';
 import mongoose from 'mongoose';
-import { ClientProject, ProjectWorkItem, User } from '../models/index.js';
+import { ClientProject, ProjectWorkItem, User, masterAssigneeIds } from '../models/index.js';
 import { automationCode } from '../services/task-automation.js';
 import { ah, HttpError } from '../middleware/auth.js';
-import { canSeeProject, canManageProject, canManageClient, canEditProjectWork, clientAssignees, canMaintainTasks, ensureAssigneeAccess, superAdminIds, audit } from '../services/access.js';
+import { canSeeProject, canManageProject, canManageClient, canEditProjectWork, clientAssignees, canMaintainTasks, ensureAssigneeAccess, audit } from '../services/access.js';
 
 const r = Router();
 async function authorized(req, manager = false) {
@@ -40,21 +40,47 @@ function payload(body) {
     result.automationStatus = body.automationStatus;
   }
   if (body.links !== undefined) result.links = safeLinks(body.links);
-  if (body.responsibleUser !== undefined) {
-    if (body.responsibleUser && !mongoose.isValidObjectId(body.responsibleUser)) throw new HttpError(400, 'Invalid employee');
-    result.responsibleUser = body.responsibleUser || null;
-  }
+  Object.assign(result, assignmentPayload(body));
   return result;
 }
+function assignmentPayload({ responsibleUser, responsibleUsers }) {
+  if (responsibleUsers === undefined && responsibleUser === undefined) return {};
+  const ids = responsibleUsers === undefined ? (responsibleUser ? [responsibleUser] : []) : responsibleUsers;
+  if (!Array.isArray(ids) || ids.length > 25 || ids.some((id) => typeof id !== 'string' || !mongoose.isValidObjectId(id))) {
+    throw new HttpError(400, 'Select up to 25 valid employees');
+  }
+  const selected = [...new Set(ids.map((id) => id.toLowerCase()))];
+  return { responsibleUsers: selected, responsibleUser: selected[0] || null };
+}
+
 async function resolveAssignedEmployee(actor, project, data, existing) {
-  if (data.responsibleUser) {
-    const person = await User.findOne({ _id: data.responsibleUser, active: true, deletedAt: null }).select('name role');
-    if (!person) throw new HttpError(400, 'Select an active employee');
-    if (String(existing?.responsibleUser) !== data.responsibleUser) await ensureAssigneeAccess(actor, project.client, person, project._id);
-    data.responsible = person.name;
+  if (data.responsibleUsers === undefined) return data;
+  const selected = data.responsibleUsers;
+  const previous = new Set(masterAssigneeIds(existing).map(String));
+  const people = await User.find({ _id: { $in: selected }, active: true, deletedAt: null, role: { $ne: 'super_admin' } }).select('name role');
+  if (people.length !== selected.length) throw new HttpError(400, 'Select active employees');
+  for (const person of people) {
+    if (!previous.has(String(person._id))) await ensureAssigneeAccess(actor, project.client, person, project._id);
   }
   return data;
 }
+
+export async function withMasterAssignees(items) {
+  const ids = [...new Set(items.flatMap((item) => masterAssigneeIds(item).map(String)))];
+  const people = await User.find({ _id: { $in: ids }, deletedAt: null, role: { $ne: 'super_admin' } }).select('name').lean();
+  const names = new Map(people.map(({ _id, name }) => [String(_id), { id: String(_id), name }]));
+  return items.map(({ responsible, responsibleUser, responsibleUsers, ...item }) => {
+    const assignedEmployees = masterAssigneeIds({ responsibleUser, responsibleUsers }).map((id) => names.get(String(id))).filter(Boolean);
+    return { ...item, responsibleUser: assignedEmployees[0]?.id, assignedEmployees };
+  });
+}
+
+export async function listMasterTaskAssignees(user, clientId, projectId) {
+  const project = await authorized({ user, params: { clientId, projectId } }, true);
+  const existingAccessOnly = !await canManageClient(user, project.client);
+  return clientAssignees(user, project.client, project._id, { existingAccessOnly });
+}
+
 r.get('/clients/:clientId/projects/:projectId/work-items/access', ah(async (req, res) => {
   const project = await authorized(req);
   const canEdit = await canEditProjectWork(req.user, project);
@@ -62,20 +88,13 @@ r.get('/clients/:clientId/projects/:projectId/work-items/access', ah(async (req,
   res.json({ canEdit, canArchive, role: req.user.role });
 }));
 r.get('/clients/:clientId/projects/:projectId/work-items/assignees', ah(async (req, res) => {
-  const project = await authorized(req, true);
-  const existingAccessOnly = !await canManageClient(req.user, project.client);
-  res.json(await clientAssignees(req.user, project.client, project._id, { existingAccessOnly }));
+  res.json(await listMasterTaskAssignees(req.user, req.params.clientId, req.params.projectId));
 }));
 r.get('/clients/:clientId/projects/:projectId/work-items', ah(async (req,res) => {
   await authorized(req);
   const items = await ProjectWorkItem.find({ project: req.params.projectId, active: { $ne: false } })
     .sort({ createdAt: 1, _id: 1 }).lean();
-  const adminIds = new Set((await superAdminIds()).map(String));
-  res.json(items.map((item) => ({
-    ...item,
-    automationCode: automationCode(item),
-    ...(adminIds.has(String(item.responsibleUser)) && { responsible: undefined, responsibleUser: undefined }),
-  })));
+  res.json((await withMasterAssignees(items)).map((item) => ({ ...item, automationCode: automationCode(item) })));
 }));
 export async function createMasterTask(user, clientId, projectId, body) {
   const project = await authorized({ user, params: { clientId, projectId } }, true);
@@ -89,17 +108,28 @@ export async function createMasterTask(user, clientId, projectId, body) {
 r.post('/clients/:clientId/projects/:projectId/work-items', ah(async (req, res) => {
   res.status(201).json(await createMasterTask(req.user, req.params.clientId, req.params.projectId, req.body));
 }));
-r.patch('/clients/:clientId/projects/:projectId/work-items/:id', ah(async (req,res) => {
-  const project = await authorized(req, true);
-  if (!mongoose.isValidObjectId(req.params.id)) throw new HttpError(404, 'Work item not found');
-  const filter = { _id: req.params.id, project: project._id };
-  const existing = await ProjectWorkItem.findOne(filter).select('responsibleUser');
+async function updateMasterTask(user, clientId, projectId, id, data) {
+  const project = await authorized({ user, params: { clientId, projectId } }, true);
+  if (!mongoose.isValidObjectId(id)) throw new HttpError(404, 'Work item not found');
+  const filter = { _id: id, project: project._id, active: { $ne: false } };
+  const existing = await ProjectWorkItem.findOne(filter).select('responsibleUser responsibleUsers');
   if (!existing) throw new HttpError(404, 'Work item not found');
   const doc = await ProjectWorkItem.findOneAndUpdate(filter,
-    { $set: await resolveAssignedEmployee(req.user, project, payload(req.body), existing) }, { returnDocument: 'after', runValidators: true });
+    { $set: await resolveAssignedEmployee(user, project, data, existing) }, { returnDocument: 'after', runValidators: true });
   if (!doc) throw new HttpError(404, 'Work item not found');
-  await audit(req.user, 'project.work.update', { entity:'ProjectWorkItem', entityId:doc._id, client:project.client, project:project._id, summary:'Updated project work item ' + doc.title });
-  res.json(doc);
+  await audit(user, 'project.work.update', { entity:'ProjectWorkItem', entityId:doc._id, client:project.client, project:project._id, summary:'Updated project work item ' + doc.title });
+  return doc;
+}
+
+export async function assignMasterTask(user, clientId, projectId, id, employeeIds) {
+  const doc = await updateMasterTask(user, clientId, projectId, id, assignmentPayload({ responsibleUsers: employeeIds }));
+  const [item] = await withMasterAssignees([doc.toObject()]);
+  return { ...item, automationCode: automationCode(item) };
+}
+
+r.patch('/clients/:clientId/projects/:projectId/work-items/:id', ah(async (req,res) => {
+  const { clientId, projectId, id } = req.params;
+  res.json(await updateMasterTask(req.user, clientId, projectId, id, payload(req.body)));
 }));
 r.delete('/clients/:clientId/projects/:projectId/work-items/:id', ah(async (req,res) => {
   if (!canMaintainTasks(req.user)) throw new HttpError(403, 'You do not have permission to archive this task');
