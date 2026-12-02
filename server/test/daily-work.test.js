@@ -192,7 +192,7 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
     assert.equal(changed.entries[0].workflowStatus, 'done');
     assert.equal(changed.slackPosted, true);
     assert.equal(changed.awaitingSlack, true);
-    assert.equal((await request(lead, `/missing/${date}`)).missing.some(({ id }) => id === String(employee._id)), !graceDay);
+    assert.ok(!(await request(lead, `/missing/${date}`)).missing.some(({ id }) => id === String(employee._id)));
     const completedBeforeSlack = await request(lead, `/reports?from=${date}&status=complete`);
     assert.equal(completedBeforeSlack.submissions[0].entries[0].status, 'complete');
     assert.equal(completedBeforeSlack.submissions[0].awaitingSlack, true);
@@ -238,7 +238,7 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
     assert.equal(completed.entry.status, 'complete');
     assert.equal(completed.awaitingSlack, !graceDay);
     assert.equal((await request(lead, `/reports?from=${date}&status=complete`)).submissions.length, 1);
-    assert.equal((await request(lead, `/missing/${date}`)).missing.some(({ id }) => id === String(employee._id)), !graceDay);
+    assert.ok(!(await request(lead, `/missing/${date}`)).missing.some(({ id }) => id === String(employee._id)));
     assert.equal((await request(employee, `/day/${date}`)).submission.entries[0].status, 'complete');
     assert.equal((await request(other, `/reports?from=${date}`)).submissions.length, 0);
     assert.equal((await request(owner, `/reports?from=${date}`)).submissions.length, 1);
@@ -480,7 +480,7 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
       { _id: `${earlyMissing._id}:${nextDate}`, memberId: String(earlyMissing._id), memberName: earlyMissing.name, date: nextDate,
         entries: [{ ...baseRow, title: 'Next day task' }] },
       { _id: `${employee._id}:${reportDate}`, memberId: String(employee._id), memberName: employee.name, date: reportDate,
-        delivery: 'sent', slackTs: '1793941200.000001', firstSlackSentAt: new Date(`${reportDate}T10:15:00+05:30`),
+        delivery: 'skipped', slackTs: '1793941200.000001', firstSlackSentAt: new Date(`${reportDate}T10:15:00+05:30`),
         entries: [
           { ...baseRow, title: 'Incomplete closing task', incompleteReason: 'Waiting for bank statement' },
           { ...baseRow, title: 'Task pending TL review', workflowStatus: 'pending_review' },
@@ -505,6 +505,7 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
     assert.equal(calls.length, callsBeforeSchedule + 2);
     assert.doesNotMatch(calls.at(-1).text, /U123OWNER|U123MANAGER/);
     assert.match(calls.at(-1).text, /U123EARLY/);
+    assert.doesNotMatch(calls.at(-1).text, /U123TEST/);
     assert.match(calls.at(-1).text, /Submitted: 1\/2/);
     assert.doesNotMatch(calls.at(-1).text, /U123LATE|U123LEAVE/);
     await runDailyWorkJobs(at(reportDate, '15:30'));
@@ -533,7 +534,7 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
     assert.match(calls.at(-1).text, /Date: 2026-11-06/);
     assert.match(calls.at(-1).text, /Employee: <@U123TEST>/);
     assert.match(calls.at(-1).text, /Reason: Waiting for bank statement/);
-    assert.doesNotMatch(calls.at(-1).text, /Next day task|Task pending TL review|Completed closing task/);
+    assert.doesNotMatch(calls.at(-1).text, /awaiting Slack submission|Send to Slack|Next day task|Task pending TL review|Completed closing task/);
     for (const weekendTime of ['01:00', '10:00', '15:30', '17:30', '18:00']) {
       await runDailyWorkJobs(at(nextDate, weekendTime));
     }
@@ -541,7 +542,8 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
     await runDailyWorkJobs(at(shiftDate(nextDate, 1), '00:00'));
     assert.equal(calls.length, callsBeforeSchedule + 7);
     assert.match(calls.at(-1).text, /Date: 2026-11-07/);
-    assert.match(calls.at(-1).text, /awaiting Slack submission[\s\S]*U123EARLY/);
+    assert.match(calls.at(-1).text, /No eligible Daily Work submissions to check/);
+    assert.doesNotMatch(calls.at(-1).text, /awaiting Slack submission|Send to Slack|U123EARLY/);
     for (const { text } of calls.slice(callsBeforeSchedule)) assert.match(text, /^<!channel> /);
 
     const completedDate = shiftDate(reportDate, 7);
