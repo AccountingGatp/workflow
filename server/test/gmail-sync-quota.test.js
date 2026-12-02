@@ -16,6 +16,7 @@ test('Gmail sync keeps its place after a quota error and resumes in bounded batc
     const account = await MailAccount.create({ email: 'sync@example.test', refreshToken: encrypt('fixture') });
     let lists = 0;
     let quota = true;
+    let timeout = false;
     const reads = [];
     globalThis.fetch = async (input) => {
       const url = new URL(input);
@@ -27,6 +28,7 @@ test('Gmail sync keeps its place after a quota error and resumes in bounded batc
       }
       const mid = url.pathname.split('/').at(-1);
       reads.push(mid);
+      if (timeout && mid === '5') throw new DOMException('Fixture timeout', 'TimeoutError');
       if (quota && mid === '3') return Response.json({ error: { message: 'Quota exceeded', errors: [{ reason: 'userRateLimitExceeded' }] } },
         { status: 403, headers: { 'retry-after': '120' } });
       return Response.json({ id: mid, threadId: mid, payload: { headers: [{ name: 'Subject', value: 'Message ' + mid }] } });
@@ -43,11 +45,18 @@ test('Gmail sync keeps its place after a quota error and resumes in bounded batc
     assert.equal(paused.historyId, undefined);
     assert.deepEqual(await syncAccount(account._id), { skipped: true });
     quota = false;
+    timeout = true;
+    await resume();
+    assert.deepEqual(await syncAccount(account._id), { imported: 2, timedOut: true });
+    const delayed = await MailAccount.findById(account._id).select('+syncBatch');
+    assert.equal(delayed.syncBatch.ids[0], '5');
+    assert.match(delayed.lastError, /did not respond in time/);
+    timeout = false;
     await resume();
     assert.deepEqual(await syncAccount(account._id), { imported: 25, partial: true });
     assert.equal((await MailAccount.findById(account._id)).historyId, undefined);
     await resume();
-    assert.deepEqual(await syncAccount(account._id), { imported: 8, partial: false });
+    assert.deepEqual(await syncAccount(account._id), { imported: 6, partial: false });
     const finished = await MailAccount.findById(account._id).select('+syncBatch');
     assert.equal(finished.historyId, '910');
     assert.equal(finished.status, 'active');

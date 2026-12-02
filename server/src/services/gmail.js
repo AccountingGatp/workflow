@@ -8,6 +8,7 @@ import { MailAccount, MailMessage, MailThread } from '../models/mail.js';
  * GOOGLE_AUTH_BASE / GOOGLE_TOKEN_URL / GMAIL_API_BASE exist so scripts/fake-gmail.js
  * can stand in for Google during local testing.
  */
+const requestTimeout = 12000;
 const SCOPES = ['https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/gmail.send'];
 const env = () => ({
   id: process.env.GOOGLE_CLIENT_ID,
@@ -51,7 +52,7 @@ async function tokenRequest(params) {
   const e = env();
   const res = await fetch(e.tokenUrl, {
     method: 'POST',
-    signal: AbortSignal.timeout(6000),
+    signal: AbortSignal.timeout(requestTimeout),
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ client_id: e.id, client_secret: e.secret, ...params }),
   });
@@ -70,7 +71,7 @@ async function accessToken(account) {
 
 async function gmail(token, path, options = {}) {
   const res = await fetch(`${env().api}/users/me${path}`, {
-    signal: AbortSignal.timeout(6000),
+    signal: AbortSignal.timeout(requestTimeout),
     ...options,
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', ...options.headers },
   });
@@ -185,7 +186,7 @@ async function storeMessage(account, raw, clients) {
 
 const minute = 60000;
 const batchSize = 25;
-const runBudget = 18000;
+const runBudget = 24000;
 
 async function nextBatch(account, token) {
   if (account.historyId) {
@@ -266,16 +267,19 @@ export async function syncAccount(accountId, deadline = Date.now() + runBudget) 
     await MailAccount.updateOne(guard, { $set, $unset });
     return { imported, partial: !!(remaining.length || batch.nextPage) };
   } catch (error) {
+    const timedOut = error.name === 'TimeoutError';
     const failures = (account.syncFailures || 0) + 1;
     const retryAt = Math.max(Date.now() + minute * 2 ** Math.min(failures - 1, 5), error.retryAt || 0);
     const $set = {
       status: 'error', syncFailures: failures, syncAfter: new Date(retryAt),
       lastError: error.rateLimited ? 'Gmail API limit reached. Workflow will retry automatically.' :
+        timedOut ? 'Gmail did not respond in time. Workflow will retry automatically.' :
         error.code === 'invalid_grant' ? 'Google access was removed. Connect this inbox again.' : error.message,
     };
     if (batch && processed) $set.syncBatch = { ...batch, ids: batch.ids.slice(processed) };
     await MailAccount.updateOne(guard, { $set, $unset: { syncLease: 1 } });
     if (error.rateLimited) return { imported, rateLimited: true };
+    if (timedOut) return { imported, timedOut: true };
     throw error;
   }
 }

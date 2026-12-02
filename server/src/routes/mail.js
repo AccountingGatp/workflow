@@ -99,7 +99,7 @@ mailPublic.get('/mail/oauth/callback', ah(async (req, res) => {
       { upsert: true, new: true },
     );
     audit(actor, 'mail.connect', { entity: 'MailAccount', entityId: account._id, summary: `Connected inbox ${account.email}` });
-    syncAccount(account._id).catch((e) => console.error('First mail sync failed:', e.message));
+    // The scheduled sync or Check now owns the import in a separate request.
     back({ connected: account.email });
   } catch (e) {
     console.error('Mail connect failed:', e.message);
