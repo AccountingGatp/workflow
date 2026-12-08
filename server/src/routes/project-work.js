@@ -108,21 +108,34 @@ export async function createMasterTask(user, clientId, projectId, body) {
 r.post('/clients/:clientId/projects/:projectId/work-items', ah(async (req, res) => {
   res.status(201).json(await createMasterTask(req.user, req.params.clientId, req.params.projectId, req.body));
 }));
-async function updateMasterTask(user, clientId, projectId, id, data) {
+async function updateMasterTask(user, clientId, projectId, id, data, requestedAutomationCode) {
   const project = await authorized({ user, params: { clientId, projectId } }, true);
   if (!mongoose.isValidObjectId(id)) throw new HttpError(404, 'Work item not found');
   const filter = { _id: id, project: project._id, active: { $ne: false } };
-  const existing = await ProjectWorkItem.findOne(filter).select('responsibleUser responsibleUsers');
+  const existing = await ProjectWorkItem.findOne(filter).select('title responsibleUser responsibleUsers');
   if (!existing) throw new HttpError(404, 'Work item not found');
+  if (requestedAutomationCode !== undefined) {
+    const effectiveCode = automationCode({ title: existing.title, automationStatus: data.automationStatus });
+    if (effectiveCode !== requestedAutomationCode) {
+      throw new HttpError(400, 'Use N/A for non-automated Client Specific Tasks and YTA for other non-automated tasks');
+    }
+    filter.title = existing.title;
+  }
   const doc = await ProjectWorkItem.findOneAndUpdate(filter,
     { $set: await resolveAssignedEmployee(user, project, data, existing) }, { returnDocument: 'after', runValidators: true });
-  if (!doc) throw new HttpError(404, 'Work item not found');
+  if (!doc) throw new HttpError(409, 'Work item changed. Read it again before retrying.');
   await audit(user, 'project.work.update', { entity:'ProjectWorkItem', entityId:doc._id, client:project.client, project:project._id, summary:'Updated project work item ' + doc.title });
   return doc;
 }
 
 export async function assignMasterTask(user, clientId, projectId, id, employeeIds) {
   const doc = await updateMasterTask(user, clientId, projectId, id, assignmentPayload({ responsibleUsers: employeeIds }));
+  const [item] = await withMasterAssignees([doc.toObject()]);
+  return { ...item, automationCode: automationCode(item) };
+}
+
+export async function setMasterTaskAutomation(user, clientId, projectId, id, code) {
+  const doc = await updateMasterTask(user, clientId, projectId, id, { automationStatus: code === 'A' }, code);
   const [item] = await withMasterAssignees([doc.toObject()]);
   return { ...item, automationCode: automationCode(item) };
 }
