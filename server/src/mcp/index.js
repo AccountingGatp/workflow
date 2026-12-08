@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { ah, HttpError } from '../middleware/auth.js';
 import { listTasks, createTask, updateTask, deleteTask, listRecurringTasks, updateRecurringAssignments, createRecurringTask } from '../routes/work.js';
 import { listProjects, createProject } from '../routes/projects.js';
-import { assignMasterTask, createMasterTask, listMasterTaskAssignees, withMasterAssignees } from '../routes/project-work.js';
+import { assignMasterTask, createMasterTask, listMasterTaskAssignees, setMasterTaskAutomation, withMasterAssignees } from '../routes/project-work.js';
 import { listDailyWork, listLeave, listMasterTasks, withTaskAutomation } from './reads.js';
 import { dateValue } from '../daily-work/dates.js';
 import { automationCode as codeForTask, automationCodes, clientSpecificTaskTitle } from '../services/task-automation.js';
@@ -60,6 +60,13 @@ const tools = [
     inputSchema: { client: id, project: id, masterTaskId: id, employeeIds: ids },
     run: async (user, { client, project, masterTaskId, employeeIds }) =>
       ({ masterTask: await assignMasterTask(user, client, project, masterTaskId, employeeIds) }),
+  },
+  {
+    name: 'update_master_task_automation', title: 'Set master task automation status', write: true,
+    description: 'Set automation status on an existing master task by exact ID. Use A for automated, YTA for yet to automate, or N/A for a non-automated Client Specific Task. Only changes automation status.',
+    inputSchema: { client: id, project: id, masterTaskId: id, automationCode: z.enum(automationCodes) },
+    run: async (user, { client, project, masterTaskId, automationCode }) =>
+      ({ masterTask: await setMasterTaskAutomation(user, client, project, masterTaskId, automationCode) }),
   },
   {
     name: 'list_leave', title: 'Read employee leave',

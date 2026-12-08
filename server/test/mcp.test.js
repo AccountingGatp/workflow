@@ -158,6 +158,10 @@ test('Workflow MCP negotiates scoped OAuth connections and enforces task permiss
       client: String(fixture._id), project: String(project._id),
       masterTaskId: masterTasks.structuredContent.items[0]._id, employeeIds: [String(employee._id)],
     } })).isError);
+    assert.ok((await readClient.callTool({ name: 'update_master_task_automation', arguments: {
+      client: String(fixture._id), project: String(project._id),
+      masterTaskId: masterTasks.structuredContent.items[0]._id, automationCode: 'A',
+    } })).isError);
     assert.equal(await Task.countDocuments(), 0);
     await readClient.close();
     assert.equal((await postToken({ grant_type: 'refresh_token', refresh_token: read.refresh_token, scope: 'workflow:read workflow:write' })).status, 400);
@@ -225,6 +229,21 @@ test('Workflow MCP negotiates scoped OAuth connections and enforces task permiss
     assert.equal(changed.structuredContent.masterTask.frequency, 'Weekly');
     assert.equal(changed.structuredContent.masterTask.automationCode, 'YTA');
     assert.equal(changed.structuredContent.masterTask.responsible, undefined);
+    const setAutomation = (args) => writer.callTool({ name: 'update_master_task_automation', arguments: { ...assignment, ...args } });
+    assert.ok((await setAutomation({ automationCode: 'N/A' })).isError);
+    assert.ok((await setAutomation({ project: String(project._id), client: String(fixture._id), automationCode: 'A' })).isError);
+    const beforeAutomation = await ProjectWorkItem.findById(masterId).lean();
+    const automatedMaster = await setAutomation({ automationCode: 'A' });
+    assert.ok(!automatedMaster.isError, JSON.stringify(automatedMaster));
+    assert.equal(automatedMaster.structuredContent.masterTask.automationCode, 'A');
+    const { updatedAt, ...afterAutomation } = await ProjectWorkItem.findById(masterId).lean();
+    delete beforeAutomation.updatedAt;
+    assert.deepEqual(afterAutomation, { ...beforeAutomation, automationStatus: true });
+    const clientSpecific = manualClient.structuredContent.items[0];
+    assert.ok((await setAutomation({ client: String(fixture._id), project: String(project._id),
+      masterTaskId: clientSpecific._id, automationCode: 'YTA' })).isError);
+    const reset = await setAutomation({ automationCode: 'YTA' });
+    assert.equal(reset.structuredContent.masterTask.automationCode, 'YTA');
     assert.deepEqual((await TaskTemplate.findById(templateId)).assignees, []);
     assert.equal(await ProjectWorkItem.countDocuments({ project: payrollProject, title: 'Check payroll' }), 1);
     const unassigned = await writer.callTool({ name: 'update_master_task_assignment', arguments: { ...assignment, employeeIds: [] } });
