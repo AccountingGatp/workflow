@@ -1,0 +1,25 @@
+:root{color-scheme:dark;--ink:#f5f5f5;--muted:#aeaeae;--line:#303030;--green:#8ddc8f;--wash:#101e11;font:15px/1.55 Inter,system-ui,sans-serif}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+body{margin:0;background:#000;color:var(--ink);overflow-wrap:anywhere}
+h1,h2,p,dl{margin:0}h2{font-size:1.16rem;line-height:1.35}p,dt{color:var(--muted)}
+header{border-bottom:1px solid #222}
+.wrap{width:min(100%,1160px);margin:0 auto;padding-inline:clamp(16px,5vw,48px)}
+.brand{display:flex;align-items:center;gap:10px;min-height:64px;font-weight:650}
+.brand span{display:grid;place-items:center;width:30px;height:30px;background:var(--wash);border:1px solid #335d37;border-radius:9px;color:var(--green)}
+main{padding-block:clamp(26px,6vw,66px)}
+.intro{margin-bottom:27px}#reference{color:var(--green);font-size:.82rem;margin-bottom:7px}
+h1{font-size:clamp(1.75rem,5vw,3rem);letter-spacing:-.035em;line-height:1.13;margin-bottom:9px}
+#plans{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr));gap:14px}
+.plan,#confirmation{border:1px solid var(--line);border-radius:18px;padding:clamp(16px,2.5vw,25px);background:linear-gradient(180deg,#151515,#0c0c0c)}
+.plan{display:flex;flex-direction:column;align-items:flex-start;gap:12px}
+.plan.chosen{border-color:#4d9451;background:linear-gradient(180deg,var(--wash),#0c0c0c)}
+.price{color:var(--ink);font-size:clamp(1.35rem,3vw,2rem);font-weight:700;letter-spacing:-.025em}
+.price span{font-size:.8rem;color:var(--muted);font-weight:500;margin-left:5px}
+.scope{white-space:pre-line;flex:1}dl{width:100%}
+dl div{display:grid;grid-template-columns:1fr 1fr;gap:7px;padding-block:7px;border-top:1px solid var(--line);font-size:.88rem}
+dd{margin:0;text-align:right}
+button{font:inherit;font-weight:650;min-height:42px;padding:9px 15px;border:1px solid #434343;border-radius:9px;color:var(--ink);background:#202020;cursor:pointer}
+button:disabled{opacity:.62;cursor:default}.chosen button,#confirm{background:var(--green);color:#09130a;border-color:var(--green)}
+:focus-visible{outline:2px solid var(--green);outline-offset:3px}
+#confirmation{margin-top:18px;display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+#choice{margin-top:5px}#status{margin-top:16px;color:var(--green)}#status.error{color:#ffaaaa}
