@@ -11,6 +11,7 @@ import dailyWorkRoutes from './daily-work/routes.js';
 import { runDailyWorkJobs } from './daily-work/jobs.js';
 import workRoutes from './routes/work.js';
 import automationRoutes from './routes/automations.js';
+import plannerRoutes from './routes/planner.js';
 import { seedAutomationCatalog } from './seed-automation-catalog.js';
 import projectRoutes from './routes/projects.js';
 import projectWorkRoutes from './routes/project-work.js';
@@ -82,6 +83,7 @@ app.use(express.json({ limit: '1mb' }));
 app.use(workflowMcpRouter());
 
 app.get('/api/health', (_req, res) => res.json({ ok: true }));
+app.use('/api/planner/v1', plannerRoutes);
 app.get('/api/config', (_req, res) => res.json({ demo: demoLoginEnabled(), emailLoginConfigured: emailLoginConfigured(), googleSignInClientId: process.env.GOOGLE_SIGN_IN_CLIENT_ID || null }));
 
 // Background jobs, called by Vercel Cron (see vercel.json). Vercel sends CRON_SECRET as a bearer token.

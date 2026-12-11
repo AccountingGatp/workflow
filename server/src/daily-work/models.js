@@ -112,7 +112,7 @@ const catalogInitialization = new WeakMap();
 
 let dedicated;
 let dedicatedUri;
-export async function dailyModels() {
+export async function dailyDatabase() {
   const uri = process.env.DAILY_WORK_MONGODB_URI;
   const dbName = process.env.DAILY_WORK_DB_NAME || 'workflow_daily_work';
   if (dbName === mongoose.connection.name) throw new Error('Daily Work requires a different database name');
@@ -125,7 +125,11 @@ export async function dailyModels() {
       throw error;
     });
   }
-  const db = uri ? await dedicated : mongoose.connection.useDb(dbName, { useCache: true });
+  return uri ? await dedicated : mongoose.connection.useDb(dbName, { useCache: true });
+}
+
+export async function dailyModels() {
+  const db = await dailyDatabase();
   function model(name, schema, collection) {
     return db.models[name] || db.model(name, schema, collection);
   }
