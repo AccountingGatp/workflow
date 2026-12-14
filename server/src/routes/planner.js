@@ -36,9 +36,9 @@ router.get('/people', async (_req, res) => {
 });
 
 router.get('/projects', async (_req, res) => {
-  const projects = await ClientProject.find({ deletedAt: null }).select('_id name client businessType description').lean();
-  const clients = await Client.find({ _id: { $in: projects.map((project) => project.client) } }).select('_id name').lean();
-  res.json({ projects, clients });
+  const projects = await ClientProject.find({ deletedAt: null }).select('_id name client referenceClient businessType description projectManager.name').sort({ name: 1, _id: 1 }).lean();
+  const clients = await Client.find({ _id: { $in: projects.flatMap((project) => [project.client, project.referenceClient].filter(Boolean)) } }).select('_id name standaloneProject').lean();
+  res.json({ projects: projects.map((project) => ({ ...project, projectManager: project.projectManager?.name ? { name: project.projectManager.name } : null })), clients });
 });
 
 router.post('/catalog', async (req, res) => {
