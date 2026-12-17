@@ -27,6 +27,8 @@ test('only explicit automation values on matching saved tasks are imported and s
     const items = await Promise.all([
       add('Automated bookkeeping'), add('Manual review'), add('Blank in sheet', { automated: true }),
       add('Cleared by lead', { automationStatus: null }), add('Missing here', { project: other._id }),
+      add('Explicitly blank', { automationStatus: false, automationCodeOverride: '' }),
+      add('Explicitly not applicable', { automationStatus: false, automationCodeOverride: 'N/A' }),
     ]);
     const input = JSON.stringify([{ projects: ['Sheet Alias', 'Test Project'], tasks: [
       { title: 'Automated bookkeeping', automated: true }, { title: 'Manual review', automated: false },
@@ -38,7 +40,7 @@ test('only explicit automation values on matching saved tasks are imported and s
     assert.equal(await importTaskAutomation(input), null);
     const stored = await ProjectWorkItem.find().select('automationStatus').lean();
     const status = new Map(stored.map(({ _id, automationStatus }) => [String(_id), automationStatus]));
-    assert.deepEqual(items.map(({ _id }) => status.get(String(_id))), [true, false, undefined, null, undefined]);
+    assert.deepEqual(items.map(({ _id }) => status.get(String(_id))), [true, false, undefined, null, undefined, false, false]);
     const entries = items.slice(0, 4).map(({ _id, title }) => ({
       projectName: project.name, title, workItemId: String(_id), hours: 1, priority: 'normal',
     }));
@@ -51,6 +53,7 @@ test('only explicit automation values on matching saved tasks are imported and s
     entries.push(...[custom, scheduled].map(({ _id, title }) => ({
       ...entries[0], workItemId: undefined, title, workflowTaskId: String(_id),
     })));
+    entries.push(...items.slice(5).map(({ _id, title }) => ({ ...entries[0], workItemId: String(_id), title })));
     const submission = { memberName: 'Test Employee', date: '2026-11-23', entries };
     const workItems = await loadEntryAutomation([submission]);
     const slack = dailySubmissionText(submission, undefined, false, workItems);
@@ -61,6 +64,8 @@ test('only explicit automation values on matching saved tasks are imported and s
     assert.match(slack, /^   Task 5: Automated bookkeeping \(1h\) - Priority: Medium\n      Note: Example note$/m);
     assert.match(slack, /^   Task 6: Client Specific Task — Extra work \(1h\) - Priority: Medium - N\/A$/m);
     assert.match(slack, /^   Task 7: stand up call \(1h\) - Priority: Medium$/m);
+    assert.match(slack, /^   Task 9: Explicitly blank \(1h\) - Priority: Medium$/m);
+    assert.match(slack, /^   Task 10: Explicitly not applicable \(1h\) - Priority: Medium - N\/A$/m);
     assert.match(slack, /^   Task 8: Scheduled task \(1h\) - Priority: Medium - YTA$/m);
   } finally {
     await mongoose.disconnect();

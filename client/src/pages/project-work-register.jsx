@@ -5,7 +5,7 @@ import { ErrorBox, Modal, Skeleton } from '../ui.jsx';
 
 const initial = {
   title: '', category: '', frequency: '', executionDay: '',
-  weeklyHours: '', software: '', automationStatus: null, reminder: '', notes: '',
+  weeklyHours: '', software: '', automationCode: 'YTA', reminder: '', notes: '',
   links: [],
 };
 const automationLabels = { A: 'Automated', YTA: 'Yet to automate', 'N/A': 'Not applicable' };
@@ -17,7 +17,7 @@ const validUrl = value => {
 function WorkEditor({ item, clientId, projectId, onSaved, onClose }) {
   const editing = !!item;
   const [f, setF] = useState(() => item ? {
-    ...initial, ...item, automationStatus: item.automationStatus, links: (item.links || []).map(l => ({ label: l.label, url: l.url })),
+    ...initial, ...item, links: (item.links || []).map(l => ({ label: l.label, url: l.url })),
   } : { ...initial });
   const [assigned, setAssigned] = useState(() => item?.assignedEmployees || []);
   const [saving, setSaving] = useState(false);
@@ -47,7 +47,8 @@ function WorkEditor({ item, clientId, projectId, onSaved, onClose }) {
       const assignmentChanged = employeeIds.length !== previousIds.length || employeeIds.some((id, index) => id !== previousIds[index]);
       await api(path, { method: editing ? 'PATCH' : 'POST', body: {
         ...f, responsibleUsers: assignmentChanged ? employeeIds : undefined,
-        automationStatus: !editing || f.automationStatus !== item.automationStatus ? f.automationStatus : undefined, links,
+        automationStatus: undefined,
+        automationCode: !editing || f.automationCode !== item.automationCode ? f.automationCode : undefined, links,
       } });
       toast(editing ? 'Task details and links updated' : 'Project task added');
       onSaved();
@@ -93,11 +94,12 @@ function WorkEditor({ item, clientId, projectId, onSaved, onClose }) {
       </div>
       <label className="stack" style={{ gap: 4 }}>
         <strong className="small">Automation status</strong>
-        <select className="select" value={String(f.automationStatus === true)}
-          onChange={e => set('automationStatus', e.target.value === 'true')}>
-          <option value="true">A — Automated</option><option value="false">Not automated</option>
+        <select className="select" value={f.automationCode} onChange={e => set('automationCode', e.target.value)}>
+          <option value="A">A — Automated</option>
+          <option value="YTA">YTA — Yet to automate</option>
+          <option value="">Blank — omit from Slack</option>
+          <option value="N/A">N/A — Not applicable</option>
         </select>
-        <span className="small muted">Not automated shows as YTA, or N/A for Client Specific Task.</span>
       </label>
       {field('reminder','Reminder / source status (optional)')}
       <label className="stack"><strong className="small">Instructions / notes</strong>
@@ -166,7 +168,7 @@ export default function ProjectWorkRegister({ clientId, projectId }) {
             {item.category === 'Payroll' && <div className="small muted">Payroll</div>}
             <div className="small muted" style={{ marginTop: 5 }}>{item.assignedEmployees?.length ? `Assigned to ${item.assignedEmployees.map(({ name }) => name).join(', ')}` : 'Unassigned'}</div>
             <div className="small" style={{ marginTop: 5, color: item.scheduledTemplate ? 'var(--success)' : 'var(--text-3)' }}>{item.scheduledTemplate ? 'Scheduled · appears in My Work' : 'Master list only · no dated assignment'}</div>
-            <span className="small muted">{item.automationCode} — {automationLabels[item.automationCode]}</span>
+            {item.automationCode && <span className="small muted">{item.automationCode} — {automationLabels[item.automationCode]}</span>}
             {item.notes && <div className="small muted" style={{ marginTop: 4 }}>{item.notes}</div>}
           </td>
           <td><div className="row small"><Clock3 size={13}/><strong>{item.frequency || 'Not specified'}</strong></div></td>

@@ -13,8 +13,8 @@ export function withTaskAutomation(result) {
     ...result,
     items: result.items.map(({ masterItem, ...item }) => {
       if (!masterItem) return { ...item, masterItem, automationCode: automationCode(item) };
-      const { automationStatus, ...master } = masterItem;
-      const code = automationCode({ ...master, automationStatus });
+      const code = automationCode(masterItem);
+      const { automationStatus, automationCodeOverride, ...master } = masterItem;
       return { ...item, masterItem: { ...master, automationCode: code }, automationCode: code };
     }),
   };
@@ -26,22 +26,27 @@ export async function listMasterTasks(user, { client, project, automation, page 
     (!project || String(row._id) === project.toLowerCase()));
   const byProject = new Map(projects.map((row) => [String(row._id), row.name]));
   const filter = { project: { $in: projects.map(({ _id }) => _id) }, active: { $ne: false } };
-  if (automation === 'A') filter.automationStatus = true;
-  if (automation && automation !== 'A') {
-    filter.automationStatus = { $ne: true };
-    filter.title = automation === 'N/A' ? clientSpecificTaskTitle : { $not: clientSpecificTaskTitle };
+  if (automation !== undefined) {
+    const legacy = { automationCodeOverride: null };
+    if (automation === 'A') legacy.automationStatus = true;
+    if (automation === 'N/A' || automation === 'YTA') {
+      legacy.automationStatus = { $ne: true };
+      legacy.title = automation === 'N/A' ? clientSpecificTaskTitle : { $not: clientSpecificTaskTitle };
+    }
+    filter.$or = [{ automationCodeOverride: automation }];
+    if (automation !== '') filter.$or.push(legacy);
   }
   const [items, total] = await Promise.all([
     ProjectWorkItem.find(filter).select('-sourceKey -__v -automated').sort({ project: 1, title: 1, _id: 1 })
       .skip((page - 1) * pageSize).limit(pageSize).lean(),
     ProjectWorkItem.countDocuments(filter),
   ]);
-  return { items: (await withMasterAssignees(items)).map(({ automationStatus, ...item }) => ({
+  return { items: (await withMasterAssignees(items)).map(({ automationStatus, automationCodeOverride, ...item }) => ({
     ...item,
     projectName: byProject.get(String(item.project)),
     clientName: directory.clientInfo.get(String(item.client))?.standaloneProject ? undefined :
       directory.clientInfo.get(String(item.client))?.name,
-    automationCode: automationCode({ ...item, automationStatus }),
+    automationCode: automationCode({ ...item, automationStatus, automationCodeOverride }),
   })), total, page, pageSize, totalPages: Math.ceil(total / pageSize) };
 }
 

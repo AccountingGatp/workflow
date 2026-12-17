@@ -1,10 +1,13 @@
 import { isObjectIdOrHexString } from 'mongoose';
 import { ProjectWorkItem, Task } from '../models/index.js';
 
-export const automationCodes = ['A', 'YTA', 'N/A'];
+export const automationCodes = ['A', 'YTA', 'N/A', ''];
 export const clientSpecificTaskTitle = /^client[ -]+specific[ -]+tasks?(?:\s*$|\s*[:–—-])/i;
-export const automationCode = ({ title, automationStatus }) =>
-  automationStatus === true ? 'A' : clientSpecificTaskTitle.test(title || '') ? 'N/A' : 'YTA';
+export function automationCode({ title, automationStatus, automationCodeOverride }) {
+  if (automationCodeOverride != null) return automationCodeOverride;
+  if (automationStatus === true) return 'A';
+  return clientSpecificTaskTitle.test(title || '') ? 'N/A' : 'YTA';
+}
 
 export async function loadEntryAutomation(submissions) {
   const entries = submissions.flatMap((submission) => submission.entries);
@@ -12,7 +15,7 @@ export async function loadEntryAutomation(submissions) {
   const taskIds = [...new Set(entries.filter((entry) => !entry.workItemId && !entry.catalogId)
     .map(({ workflowTaskId }) => workflowTaskId).filter(isObjectIdOrHexString))];
   const [items, scheduled] = await Promise.all([
-    masterIds.length ? ProjectWorkItem.find({ _id: { $in: masterIds } }).select('title automationStatus').lean() : [],
+    masterIds.length ? ProjectWorkItem.find({ _id: { $in: masterIds } }).select('title automationStatus automationCodeOverride').lean() : [],
     taskIds.length ? Task.distinct('_id', { _id: { $in: taskIds }, dailyWorkCustom: { $ne: true } }) : [],
   ]);
   return {
