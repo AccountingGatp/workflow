@@ -184,7 +184,7 @@ function EntryEditor({ date, data }) {
       !masterItems.some((item) => nameKey(item.title) === nameKey(task.title)))
       .map((task) => ({ ...task, id: task._id, catalogId: task._id, canLog: true })),
   ].sort((a, b) => a.title.localeCompare(b.title));
-  const canAddCustom = !projectTasks.some((task) => !task.review);
+  const hasPredefinedTasks = projectTasks.some((task) => !task.review);
   const visibleTasks = projectTasks.filter((item) => [item.title, item.description || '']
     .some((text) => nameKey(text).includes(nameKey(taskSearch))));
 
@@ -387,8 +387,8 @@ function EntryEditor({ date, data }) {
             </li>;
           })}
         </ul>)}
-      {canAddCustom && <div className="row-wrap daily-header daily-task-search">
-        <p className="small muted">This project has no predefined tasks.</p>
+      {(selected.canAddCustomTask || !hasPredefinedTasks) && <div className="row-wrap daily-header daily-task-search">
+        {!hasPredefinedTasks && <p className="small muted">This project has no predefined tasks.</p>}
         <button type="button" className="btn btn-tonal btn-sm" disabled={!!busy || atLimit}
           onClick={() => add({ projectId: selected._id, title: '' })}><Plus size={15} /> Add custom task</button>
       </div>}

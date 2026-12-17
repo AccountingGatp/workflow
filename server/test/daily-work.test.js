@@ -382,6 +382,18 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
     assert.equal(await Task.countDocuments({ template: payrollSchedule._id }), 1);
     assert.equal((await getDay(employee, '2026-10-26')).catalog.find((row) => row.workItemId === String(payroll._id)).remainingHours, 4);
 
+    const leadCustomDate = '2026-10-27';
+    const leadProject = (await getDay(lead, leadCustomDate)).projects.find((row) => row._id === daily._id);
+    assert.equal(leadProject.canAddCustomTask, true);
+    assert.equal(daily.canAddCustomTask, false);
+    const leadCustom = time('Prepare one-off lead report', 1);
+    await log(employee, leadCustomDate, [leadCustom], 400);
+    const leadSubmission = await log(lead, leadCustomDate, [leadCustom]);
+    assert.equal(leadSubmission.entries[0].title, leadCustom.title);
+    assert.equal(leadSubmission.entries[0].workflowTaskId, undefined);
+    assert.equal(await Task.countDocuments({ project: project._id, title: leadCustom.title }), 0);
+    assert.equal(await ProjectWorkItem.countDocuments({ project: project._id, title: leadCustom.title }), 0);
+
     const emptyProject = await ClientProject.create({ client: client._id, name: 'Ad hoc work' });
     const emptyDate = '2026-10-28';
     const emptyDay = await getDay(employee, emptyDate);
