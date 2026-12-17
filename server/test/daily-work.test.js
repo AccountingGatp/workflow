@@ -5,7 +5,7 @@ import jwt from 'jsonwebtoken';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import app, { handleErrors } from '../src/app.js';
 import { JWT_SECRET } from '../src/middleware/auth.js';
-import { User, Client, Team, TeamMembership, ClientAssignment, ClientPermission, ClientProject, ProjectWorkItem, Task, TaskTemplate, AuditLog } from '../src/models/index.js';
+import { User, Client, Team, TeamMembership, ClientAssignment, ClientPermission, ClientProject, ProjectPermission, ProjectWorkItem, Task, TaskTemplate, AuditLog } from '../src/models/index.js';
 import { dailyModels } from '../src/daily-work/models.js';
 import { setCurrentLeave } from '../src/daily-work/leave.js';
 import { clock, isStatusUpdateGraceDay, shiftDate } from '../src/daily-work/dates.js';
@@ -383,16 +383,22 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
     assert.equal((await getDay(employee, '2026-10-26')).catalog.find((row) => row.workItemId === String(payroll._id)).remainingHours, 4);
 
     const leadCustomDate = '2026-10-27';
-    const leadProject = (await getDay(lead, leadCustomDate)).projects.find((row) => row._id === daily._id);
+    const projectOnlyLead = await person('project-only-lead', 'admin');
+    const leadCustom = time('Prepare one-off lead report', 1);
+    await log(projectOnlyLead, leadCustomDate, [leadCustom], 403);
+    await ProjectPermission.create({ project: project._id, user: projectOnlyLead._id, grantedBy: owner._id });
+
+    const leadProject = (await getDay(projectOnlyLead, leadCustomDate)).projects.find((row) => row._id === daily._id);
     assert.equal(leadProject.canAddCustomTask, true);
     assert.equal(daily.canAddCustomTask, false);
-    const leadCustom = time('Prepare one-off lead report', 1);
     await log(employee, leadCustomDate, [leadCustom], 400);
-    const leadSubmission = await log(lead, leadCustomDate, [leadCustom]);
+    const leadSubmission = await log(projectOnlyLead, leadCustomDate, [leadCustom]);
     assert.equal(leadSubmission.entries[0].title, leadCustom.title);
     assert.equal(leadSubmission.entries[0].workflowTaskId, undefined);
     assert.equal(await Task.countDocuments({ project: project._id, title: leadCustom.title }), 0);
     assert.equal(await ProjectWorkItem.countDocuments({ project: project._id, title: leadCustom.title }), 0);
+
+    await User.updateOne({ _id: projectOnlyLead._id }, { active: false });
 
     const emptyProject = await ClientProject.create({ client: client._id, name: 'Ad hoc work' });
     const emptyDate = '2026-10-28';
