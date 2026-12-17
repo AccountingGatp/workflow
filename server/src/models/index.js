@@ -184,6 +184,7 @@ const workItemSchema = new Schema({
   software: String,
   automated: Boolean,
   automationStatus: Boolean,
+  automationCodeOverride: String,
   reminder: String,
   notes: String,
   links: [workLinkSchema],

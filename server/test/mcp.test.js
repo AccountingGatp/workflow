@@ -230,7 +230,6 @@ test('Workflow MCP negotiates scoped OAuth connections and enforces task permiss
     assert.equal(changed.structuredContent.masterTask.automationCode, 'YTA');
     assert.equal(changed.structuredContent.masterTask.responsible, undefined);
     const setAutomation = (args) => writer.callTool({ name: 'update_master_task_automation', arguments: { ...assignment, ...args } });
-    assert.ok((await setAutomation({ automationCode: 'N/A' })).isError);
     assert.ok((await setAutomation({ project: String(project._id), client: String(fixture._id), automationCode: 'A' })).isError);
     const beforeAutomation = await ProjectWorkItem.findById(masterId).lean();
     const automatedMaster = await setAutomation({ automationCode: 'A' });
@@ -238,10 +237,13 @@ test('Workflow MCP negotiates scoped OAuth connections and enforces task permiss
     assert.equal(automatedMaster.structuredContent.masterTask.automationCode, 'A');
     const { updatedAt, ...afterAutomation } = await ProjectWorkItem.findById(masterId).lean();
     delete beforeAutomation.updatedAt;
-    assert.deepEqual(afterAutomation, { ...beforeAutomation, automationStatus: true });
-    const clientSpecific = manualClient.structuredContent.items[0];
-    assert.ok((await setAutomation({ client: String(fixture._id), project: String(project._id),
-      masterTaskId: clientSpecific._id, automationCode: 'YTA' })).isError);
+    assert.deepEqual(afterAutomation, { ...beforeAutomation, automationStatus: true, automationCodeOverride: 'A' });
+    for (const code of ['', 'N/A']) {
+      const result = await setAutomation({ automationCode: code });
+      assert.equal(result.structuredContent.masterTask.automationCode, code);
+      const listed = await writer.callTool({ name: 'list_master_tasks', arguments: { project: payrollProject, automation: code } });
+      assert.deepEqual(listed.structuredContent.items.map((item) => item.automationCode), [code]);
+    }
     const reset = await setAutomation({ automationCode: 'YTA' });
     assert.equal(reset.structuredContent.masterTask.automationCode, 'YTA');
     assert.deepEqual((await TaskTemplate.findById(templateId)).assignees, []);

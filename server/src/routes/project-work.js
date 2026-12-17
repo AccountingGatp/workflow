@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import mongoose from 'mongoose';
 import { ClientProject, ProjectWorkItem, User, masterAssigneeIds } from '../models/index.js';
-import { automationCode } from '../services/task-automation.js';
+import { automationCode, automationCodes } from '../services/task-automation.js';
 import { ah, HttpError } from '../middleware/auth.js';
 import { canSeeProject, canManageProject, canManageClient, canEditProjectWork, clientAssignees, canMaintainTasks, ensureAssigneeAccess, audit } from '../services/access.js';
 
@@ -26,6 +26,11 @@ function safeLinks(links) {
     return { label, url };
   });
 }
+function automationFields(code) {
+  if (!automationCodes.includes(code)) throw new HttpError(400, 'Choose a valid automation status');
+  return { automationStatus: code === 'A', automationCodeOverride: code };
+}
+
 function payload(body) {
   const name = String(body?.title || '').trim();
   if (!name || name.length > 180) throw new HttpError(400, 'Task name must be 1–180 characters');
@@ -33,11 +38,14 @@ function payload(body) {
   const result = { title: name };
   for (const k of allowed) if (body[k] !== undefined) result[k] = String(body[k] || '').trim().slice(0, 3000);
   if (body.automated !== undefined) result.automated = !!body.automated;
-  if (body.automationStatus !== undefined) {
+  if (body.automationCode !== undefined) {
+    Object.assign(result, automationFields(body.automationCode));
+  } else if (body.automationStatus !== undefined) {
     if (body.automationStatus !== null && typeof body.automationStatus !== 'boolean') {
       throw new HttpError(400, 'Choose Automated or Not automated');
     }
     result.automationStatus = body.automationStatus;
+    result.automationCodeOverride = null;
   }
   if (body.links !== undefined) result.links = safeLinks(body.links);
   Object.assign(result, assignmentPayload(body));
@@ -108,19 +116,12 @@ export async function createMasterTask(user, clientId, projectId, body) {
 r.post('/clients/:clientId/projects/:projectId/work-items', ah(async (req, res) => {
   res.status(201).json(await createMasterTask(req.user, req.params.clientId, req.params.projectId, req.body));
 }));
-async function updateMasterTask(user, clientId, projectId, id, data, requestedAutomationCode) {
+async function updateMasterTask(user, clientId, projectId, id, data) {
   const project = await authorized({ user, params: { clientId, projectId } }, true);
   if (!mongoose.isValidObjectId(id)) throw new HttpError(404, 'Work item not found');
   const filter = { _id: id, project: project._id, active: { $ne: false } };
-  const existing = await ProjectWorkItem.findOne(filter).select('title responsibleUser responsibleUsers');
+  const existing = await ProjectWorkItem.findOne(filter).select('responsibleUser responsibleUsers');
   if (!existing) throw new HttpError(404, 'Work item not found');
-  if (requestedAutomationCode !== undefined) {
-    const effectiveCode = automationCode({ title: existing.title, automationStatus: data.automationStatus });
-    if (effectiveCode !== requestedAutomationCode) {
-      throw new HttpError(400, 'Use N/A for non-automated Client Specific Tasks and YTA for other non-automated tasks');
-    }
-    filter.title = existing.title;
-  }
   const doc = await ProjectWorkItem.findOneAndUpdate(filter,
     { $set: await resolveAssignedEmployee(user, project, data, existing) }, { returnDocument: 'after', runValidators: true });
   if (!doc) throw new HttpError(409, 'Work item changed. Read it again before retrying.');
@@ -135,7 +136,7 @@ export async function assignMasterTask(user, clientId, projectId, id, employeeId
 }
 
 export async function setMasterTaskAutomation(user, clientId, projectId, id, code) {
-  const doc = await updateMasterTask(user, clientId, projectId, id, { automationStatus: code === 'A' }, code);
+  const doc = await updateMasterTask(user, clientId, projectId, id, automationFields(code));
   const [item] = await withMasterAssignees([doc.toObject()]);
   return { ...item, automationCode: automationCode(item) };
 }

@@ -9,7 +9,7 @@ import { listProjects, createProject } from '../routes/projects.js';
 import { assignMasterTask, createMasterTask, listMasterTaskAssignees, setMasterTaskAutomation, withMasterAssignees } from '../routes/project-work.js';
 import { listDailyWork, listLeave, listMasterTasks, withTaskAutomation } from './reads.js';
 import { dateValue } from '../daily-work/dates.js';
-import { automationCode as codeForTask, automationCodes, clientSpecificTaskTitle } from '../services/task-automation.js';
+import { automationCode as codeForTask, automationCodes } from '../services/task-automation.js';
 import { createWorkflowOAuth, READ, WRITE, DELETE } from './oauth.js';
 
 import { previewDailyWorkCleanup, deleteDailyWorkActivity } from '../daily-work/cleanup.js';
@@ -44,7 +44,7 @@ const tools = [
   },
   {
     name: 'list_master_tasks', title: 'Read project master tasks',
-    description: 'Read visible project master tasks, assigned employees, frequencies, estimated hours, instructions and links. Filter by client, project or automation status: A automated, YTA yet to automate, N/A client-specific and not automated.',
+    description: 'Read visible project master tasks, assigned employees, frequencies, estimated hours, instructions and links. Filter by client, project or automation status: A automated, YTA yet to automate, N/A not applicable, or an empty string for blank.',
     inputSchema: { client: id.optional(), project: id.optional(), automation: z.enum(automationCodes).optional(), page, pageSize },
     run: listMasterTasks,
   },
@@ -63,7 +63,7 @@ const tools = [
   },
   {
     name: 'update_master_task_automation', title: 'Set master task automation status', write: true,
-    description: 'Set automation status on an existing master task by exact ID. Use A for automated, YTA for yet to automate, or N/A for a non-automated Client Specific Task. Only changes automation status.',
+    description: 'Set automation status on an existing master task by exact ID. Use A for automated, YTA for yet to automate, N/A for not applicable, or an empty string to omit the status from Slack. Only changes automation status.',
     inputSchema: { client: id, project: id, masterTaskId: id, automationCode: z.enum(automationCodes) },
     run: async (user, { client, project, masterTaskId, automationCode }) =>
       ({ masterTask: await setMasterTaskAutomation(user, client, project, masterTaskId, automationCode) }),
@@ -89,11 +89,8 @@ const tools = [
       notes: z.string().max(3000).optional(), responsibleUser: id.optional(), employeeIds: ids.optional(), automationCode: z.enum(automationCodes).optional(),
     },
     run: async (user, { client, project, automationCode, employeeIds, ...task }) => {
-      if (automationCode === 'N/A' && !clientSpecificTaskTitle.test(task.title)) {
-        throw new HttpError(400, 'N/A applies to Client Specific Task entries');
-      }
       const masterTask = await createMasterTask(user, client, project, {
-        ...task, responsibleUsers: employeeIds, automationStatus: automationCode && automationCode === 'A',
+        ...task, responsibleUsers: employeeIds, automationCode,
       });
       const [item] = await withMasterAssignees([masterTask.toObject()]);
       return { masterTask: { ...item, automationCode: codeForTask(masterTask) } };
