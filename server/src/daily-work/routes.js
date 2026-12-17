@@ -8,7 +8,7 @@ import { isAssignedProjectManager } from '../services/project-managers.js';
 import { canManageProject, canMonitorAllWork, isSuper, superAdminIds } from '../services/access.js';
 import { dailyModels, sharedBudgetId } from './models.js';
 import { importDailyProjects } from './import-projects.js';
-import { dailyScope, includes, roster, validateProjectLink, workflowProjects } from './access.js';
+import { canAddCustomTask, dailyScope, includes, roster, validateProjectLink, workflowProjects } from './access.js';
 import { canLogReview, catalogAvailability, catalogCollation, ensureReviewCatalog, isReview, periodLimits, projectBudgetUsage, taskName, validateBudgets, withClientBudgets } from './budgets.js';
 import { listClientWork, projectWorkflowStatuses, saveWorkflowEntry, syncClientProjects } from './workflow-links.js';
 import { clock, dateValue, isStatusUpdateGraceDay, shiftDate } from './dates.js';
@@ -139,7 +139,11 @@ r.get('/day/:date', route(async (req, res, models, scope) => {
   const workItems = await listClientWork(projects, req.user, date, undefined, catalog);
   const budgetCatalog = withClientBudgets(catalog, workItems);
   res.json({
-    date, entryLimit: dailyEntryLimit, projects: projects.map((project) => ({ ...project, clientName: names.get(project.clientId) })), workItems,
+    date, entryLimit: dailyEntryLimit,
+    projects: projects.map((project) => ({
+      ...project, clientName: names.get(project.clientId), canAddCustomTask: canAddCustomTask(req.user, scope, project),
+    })),
+    workItems,
     catalog: await catalogAvailability(models, memberId, date, budgetCatalog.filter((task) => reviewAllowed || !isReview(task.title))),
     assignments: assignments.filter((entry) => scope.dailyProjectIds.has(entry.projectId)), memberName: req.user.name,
     reviewProjects: reviewAllowed ? projects.filter((project) => includes(scope.managed, project.clientId)).map((project) => String(project._id)) : [],
@@ -262,7 +266,7 @@ async function saveDay(user, models, scope, { date, key, entries, version, revie
     const customEdit = sameProject && !existing.catalogId && !existing.workItemId && !isReview(existing.title) &&
       !catalogTask && !master && !isReview(title);
     if (existing && hours > existing.hours && !customEdit) fail('Saved assigned task hours can only be reduced');
-    if (!sameProject && !catalogTask && !master &&
+    if (!sameProject && !catalogTask && !master && !canAddCustomTask(user, scope, project) &&
       (projectWork.length || projectCatalog.some((item) => !item.archived && !isReview(item.title)))) {
       fail('Select a task from this project’s task list');
     }

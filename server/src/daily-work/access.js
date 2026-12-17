@@ -2,20 +2,29 @@ import { User, TeamMembership, Client, ClientProject } from '../models/index.js'
 import { HttpError } from '../middleware/auth.js';
 import { canMonitorAllWork, ledTeamIds, managedClientIds, visibleClientIds, grantedProjectIds, taskPortfolio } from '../services/access.js';
 
+import { assignedManagerProjectIds } from '../services/project-managers.js';
 import { dailyReportSettings } from './settings.js';
 
 export async function dailyScope(user) {
   const own = String(user._id);
-  if (canMonitorAllWork(user)) return { own, managed: null, visible: null, members: null, projects: [], managerProjects: [], monitorOnly: user.role === 'hr' };
-  const [managed, visible, teams, projects] = await Promise.all([managedClientIds(user), visibleClientIds(user), ledTeamIds(user), grantedProjectIds(user)]);
+  if (canMonitorAllWork(user)) return { own, managed: null, visible: null, members: null, projects: [], managerProjects: [], leadProjects: [], monitorOnly: user.role === 'hr' };
+  const [managed, visible, teams, projects, leadProjects] = await Promise.all([
+    managedClientIds(user), visibleClientIds(user), ledTeamIds(user), grantedProjectIds(user),
+    user.role === 'admin' ? assignedManagerProjectIds(user) : [],
+  ]);
   const teamMembers = teams.length
     ? await TeamMembership.distinct('user', { team: { $in: teams }, removedAt: null })
     : [];
   const managerProjects = user.role === 'manager' ? (await taskPortfolio(user, projects)).projects : [];
-  return { own, managed, visible, managerProjects, projects: projects.map(String), members: [...new Set([own, ...teamMembers.map(String)])] };
+  return { own, managed, visible, managerProjects, leadProjects: leadProjects.map(String), projects: projects.map(String), members: [...new Set([own, ...teamMembers.map(String)])] };
 }
 
 export const includes = (scope, id) => scope === null || scope.includes(String(id));
+
+export function canAddCustomTask(user, scope, project) {
+  return user.role === 'admin' &&
+    (includes(scope.managed, project.clientId) || includes(scope.leadProjects, project.workflowProjectId));
+}
 
 export async function roster(scope, models, inactive = false) {
   const filter = inactive ? {} : { active: true, deletedAt: null };
