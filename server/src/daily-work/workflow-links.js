@@ -2,9 +2,10 @@ import { Types } from 'mongoose';
 import { Client, ClientProject, ProjectWorkItem, Task, TaskTemplate, masterAssigneeIds } from '../models/index.js';
 import { HttpError } from '../middleware/auth.js';
 import { matches, materializeOccurrence } from '../services/recurrence.js';
+import { projectWorkflowStatuses } from './workflow-status.js';
 import { clock, shiftDate } from './dates.js';
 import { applyTaskTransition } from '../services/task-review.js';
-import { catalogCollation, ensureReviewCatalog, isReview, periodBounds, periodLimits, taskName } from './budgets.js';
+import { catalogCollation, ensureReviewCatalog, isReview, periodBounds, periodLimits, taskName, validateBudgets, withClientBudgets } from './budgets.js';
 
 export async function syncClientProjects(models, clientIds, projectIds = []) {
   const clientFilter = clientIds === null ? {} : { _id: { $in: clientIds } };
@@ -178,29 +179,33 @@ async function findMasterOccurrence(master, filter, date, overridePeriod, sessio
   return null;
 }
 
-function readableSource(task, row) {
-  return task && String(task.client) === String(row.clientId);
+export { projectWorkflowStatuses };
+
+export async function validateLinkedCompletion(models, user, taskIds, session, excludedId) {
+  if (!taskIds.length) return;
+  const submissions = await models.Submission.find({
+    ...(excludedId && { _id: { $ne: excludedId } }),
+    'entries.workflowTaskId': { $in: taskIds },
+  }).select('date memberId entries').session(session).lean();
+  const completedIds = new Set(taskIds);
+  await validateCompletedEntries(models, user, submissions, (row) => completedIds.has(row.workflowTaskId), session);
 }
 
-export async function projectWorkflowStatuses(submissions, actorId) {
-  const ids = [...new Set(submissions.flatMap((doc) => doc.entries.map((row) => row.workflowTaskId).filter(Boolean)))];
-  if (!ids.length) return submissions;
-  const fields = actorId ? 'client title status checklist assignees completedBy' : 'client title status checklist';
-  const tasks = await Task.find({ _id: { $in: ids }, deletedAt: null }).select(fields).lean();
-  const states = new Map(tasks.map((task) => [String(task._id), task]));
-  return submissions.map((doc) => ({ ...doc, entries: doc.entries.map((row) => {
-    if (!row.workflowTaskId) return row;
-    const task = states.get(row.workflowTaskId);
-    if (!readableSource(task, row)) return { ...row, workflowStatus: 'unavailable' };
-    return { ...row, title: task.title, checklist: task.checklist, workflowStatus: task.status,
-      status: task.status === 'done' ? 'complete' : 'incomplete',
-      incompleteReason: task.status === 'done' ? undefined : row.incompleteReason,
-      ...(actorId && {
-        workflowAssignedToMember: task.assignees?.some((assignee) => String(assignee) === doc.memberId) ?? false,
-        workflowCompletedByActor: String(task.completedBy) === String(actorId),
-      }),
-    };
-  }) }));
+export async function validateCompletedEntries(models, user, submissions, isNewlyCompleted, session) {
+  if (!submissions.length) return;
+  const projectIds = [...new Set(submissions.flatMap(({ entries }) =>
+    entries.filter(isNewlyCompleted).map((row) => row.projectId)))];
+  const projects = await models.Project.find({ _id: { $in: projectIds } }).session(session).lean();
+  const catalog = await models.CatalogTask.find({ projectId: { $in: projectIds }, archived: false }).session(session).lean();
+  const work = await listClientWork(projects, user, undefined, session, catalog);
+  const budgets = withClientBudgets(catalog, work).filter(({ period }) => ['weekly', 'monthly'].includes(period));
+  if (!budgets.length) return;
+
+  const live = await projectWorkflowStatuses(submissions, undefined, session);
+  for (const { entries, memberId, date } of live) {
+    const before = entries.map((row) => isNewlyCompleted(row) ? { ...row, status: 'incomplete' } : row);
+    await validateBudgets(models, memberId, date, budgets, entries, before, session);
+  }
 }
 
 export async function saveWorkflowEntry({ user, models, project, row, existing, input, date, session, managed, period }) {
@@ -282,6 +287,7 @@ export async function saveWorkflowEntry({ user, models, project, row, existing, 
       step.doneBy = change.done ? user._id : undefined;
     }
   }
+  const wasOpen = !task.isNew && task.status !== 'done';
   if (row.status === 'complete' && task.status !== 'done') {
     applyTaskTransition(task, { status: 'done' }, { manager: managed, isAssignee: true, actorId: user._id });
   }
@@ -291,4 +297,5 @@ export async function saveWorkflowEntry({ user, models, project, row, existing, 
   row.workflowStatus = task.status;
   row.workItemId = masterId || (task.masterItem && String(task.masterItem));
   row.status = task.status === 'done' ? 'complete' : 'incomplete';
+  if (wasOpen && row.status === 'complete') return row.workflowTaskId;
 }

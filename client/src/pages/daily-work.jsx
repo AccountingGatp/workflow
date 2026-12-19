@@ -159,7 +159,10 @@ function EntryEditor({ date, data }) {
   }
 
   function spentBy(row) {
-    return Math.round(Number(originalById.get(row._id)?.hours ?? row.hours ?? 0) * 100);
+    const original = originalById.get(row._id);
+    const period = taskFor(row)?.period;
+    if (['weekly', 'monthly'].includes(period) && (original?.status ?? row.status) !== 'complete') return 0;
+    return Math.round(Number(original?.hours ?? row.hours ?? 0) * 100);
   }
 
   const usedByBudget = new Map();
@@ -647,7 +650,7 @@ export function ProjectInsights({ projectId }) {
       <div className="card table-wrap">
         <table className="table">
           <caption className="card-pad"><strong>Task hour budgets</strong></caption>
-          <thead><tr><th scope="col">Task</th><th scope="col">Budget period</th><th scope="col">Budgeted</th><th scope="col">Logged</th><th scope="col">Remaining</th></tr></thead>
+          <thead><tr><th scope="col">Task</th><th scope="col">Budget period</th><th scope="col">Budgeted</th><th scope="col">Used</th><th scope="col">Remaining</th></tr></thead>
           <tbody>{data.budgets.length ? data.budgets.map((budget) => <tr key={budget.id}>
             <td>{budget.title}</td><td>{budget.period} · {budget.start}{budget.end !== budget.start && ` to ${budget.end}`}</td>
             <td>{hours(budget.hours)} h</td><td>{hours(budget.loggedHours)} h</td><td>{hours(budget.remainingHours)} h</td>

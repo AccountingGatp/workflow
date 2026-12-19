@@ -1,6 +1,7 @@
 import { User } from '../models/index.js';
 import { HttpError } from '../middleware/auth.js';
 import { shiftDate } from './dates.js';
+import { projectWorkflowStatuses } from './workflow-status.js';
 
 export const periodLimits = { daily: 24, weekly: 168, monthly: 744 };
 export const catalogCollation = { locale: 'en', strength: 2 };
@@ -62,16 +63,18 @@ function catalogNames(catalog) {
 }
 
 function budgetKeys(catalog) {
-  return { names: catalogNames(catalog), ids: new Set(catalog.map((task) => String(task._id))) };
+  return { names: catalogNames(catalog), periods: new Map(catalog.map((task) => [String(task._id), task.period])) };
 }
 
-function entryTotals(entries, { names, ids }, personal = true) {
+function entryTotals(entries, { names, periods }, personal = true) {
   const totals = new Map();
   for (const row of entries) {
     const key = isReview(row.title) ? (personal && reviewKey) :
-      [row.catalogId, row.workItemId].find((id) => ids.has(id)) ||
+      [row.catalogId, row.workItemId].find((id) => periods.has(id)) ||
       names.get(`${row.projectId}:${taskName(row.title)}`);
-    if (key) totals.set(key, (totals.get(key) || 0) + cents(row.hours));
+    if (key && (row.status === 'complete' || !['weekly', 'monthly'].includes(periods.get(key)))) {
+      totals.set(key, (totals.get(key) || 0) + cents(row.hours));
+    }
   }
   return totals;
 }
@@ -90,8 +93,13 @@ async function periodUsage(models, memberId, date, catalog, keys, session) {
     ...(memberId != null && { $nor: [{ memberId, date }] }),
     'entries.projectId': { $in: projectIds },
   }).select('date entries').session(session || null).lean();
-  for (const row of rows) {
-    for (const [key, hours] of entryTotals(row.entries, keys, false)) {
+  const usageRows = catalog.some(({ period }) => ['weekly', 'monthly'].includes(period))
+    ? await projectWorkflowStatuses(rows, undefined, session) : rows;
+  for (let index = 0; index < rows.length; index++) {
+    const row = rows[index];
+    const statuses = usageRows[index].entries;
+    const entries = row.entries.map((entry, entryIndex) => ({ ...entry, status: statuses[entryIndex].status }));
+    for (const [key, hours] of entryTotals(entries, keys, false)) {
       const budget = budgets.get(key);
       if (budget && row.date >= budget.start && row.date <= budget.end) budget.spent += hours;
     }

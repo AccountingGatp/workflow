@@ -7,6 +7,8 @@ import {
 } from '../services/access.js';
 import { generateRecurringTasks } from '../services/recurrence.js';
 import { scheduleFields } from '../services/schedule.js';
+import { dailyModels, withBudgetTransaction } from '../daily-work/models.js';
+import { validateLinkedCompletion } from '../daily-work/workflow-links.js';
 import { applyTaskTransition } from '../services/task-review.js';
 
 const r = Router();
@@ -275,7 +277,15 @@ export async function updateTask(user, id, body) {
     (task.isModified('checklist') || ['title', 'dueDate', 'sop', 'assignees', 'project'].some((field) => task.isModified(field)));
   const status = body.status || (reopen ? 'in_progress' : undefined);
   if (status) applyTaskTransition(task, { status }, { manager, isAssignee, actorId: user._id });
-  await task.save();
+  if (task.status === 'done' && task.isModified('status') && !process.env.DAILY_WORK_MONGODB_URI) {
+    const models = await dailyModels();
+    await withBudgetTransaction(models, async (session) => {
+      await task.save({ session });
+      await validateLinkedCompletion(models, user, [id], session);
+    });
+  } else {
+    await task.save();
+  }
   if (edited && !task.dailyWorkCustom) await audit(user, 'task.update', { entity: 'Task', entityId: task._id, client: task.client, project: task.project, summary: `Edited “${task.title}”` });
   return task;
 }

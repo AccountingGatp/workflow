@@ -6,11 +6,11 @@ import { ClientProject, Task, User } from '../models/index.js';
 import { applyTaskTransition } from '../services/task-review.js';
 import { isAssignedProjectManager } from '../services/project-managers.js';
 import { canManageProject, canMonitorAllWork, isSuper, superAdminIds } from '../services/access.js';
-import { dailyModels, sharedBudgetId } from './models.js';
+import { dailyModels, withBudgetTransaction } from './models.js';
 import { importDailyProjects } from './import-projects.js';
 import { dailyScope, includes, roster, validateProjectLink, workflowProjects } from './access.js';
 import { canLogReview, catalogAvailability, catalogCollation, ensureReviewCatalog, isReview, periodLimits, projectBudgetUsage, taskName, validateBudgets, withClientBudgets } from './budgets.js';
-import { listClientWork, projectWorkflowStatuses, saveWorkflowEntry, syncClientProjects } from './workflow-links.js';
+import { listClientWork, projectWorkflowStatuses, saveWorkflowEntry, syncClientProjects, validateCompletedEntries, validateLinkedCompletion } from './workflow-links.js';
 import { clock, dateValue, isStatusUpdateGraceDay, shiftDate } from './dates.js';
 import { missingSubmissionText, missingSubmissions } from './jobs.js';
 import { deliverSubmission, firstSlackDelivery, postSlack, submissionText, slackConfigured, slackConfirmed } from './slack.js';
@@ -164,14 +164,8 @@ r.put('/day/:date', route(async (req, res, models, scope) => {
 
   const key = `${scope.own}:${date}`;
   const reviewAllowed = await canLogReview(req.user);
-  await models.BudgetRevision.updateOne({ _id: sharedBudgetId }, { $setOnInsert: { revision: 0 } }, { upsert: true })
-    .catch((error) => { if (error.code !== 11000) throw error; });
-
-  const submission = await models.Submission.db.transaction(async (session) => {
-    // Serialize budget writes so simultaneous saves cannot spend the same project hours.
-    await models.BudgetRevision.updateOne({ _id: sharedBudgetId }, { $inc: { revision: 1 } }, { session });
-    return saveDay(req.user, models, scope, { date, key, entries, version, reviewAllowed, session });
-  });
+  const submission = await withBudgetTransaction(models, (session) =>
+    saveDay(req.user, models, scope, { date, key, entries, version, reviewAllowed, session }));
   const [live] = await projectWorkflowStatuses([submission.toObject()]);
   res.json(publicSubmission(live, live.entries.filter((entry) => visibleEntry(scope, entry))));
 }, false, true));
@@ -224,7 +218,9 @@ async function saveDay(user, models, scope, { date, key, entries, version, revie
   })).map(String));
   const workItems = await listClientWork(linkedProjects, user, undefined, session);
   const budgetCatalog = withClientBudgets(catalog, workItems);
+  const [before] = previous ? await projectWorkflowStatuses([previous.toObject()], undefined, session) : [];
   const saved = [];
+  const completed = new Set();
   for (const input of entries) {
     const existing = input._id && previous?.entries.id(idValue(input._id));
     if (input._id && !existing) fail('A task has changed. Refresh before saving again.');
@@ -281,8 +277,9 @@ async function saveDay(user, models, scope, { date, key, entries, version, revie
     if (existing?.workflowTaskId && input.workflowTaskId && input.workflowTaskId !== existing.workflowTaskId) {
       fail('Remove the entry and add another to change its linked task');
     }
-    await saveWorkflowEntry({ user, models, project: linkedProject, row, existing, input, date, session,
+    const completedId = await saveWorkflowEntry({ user, models, project: linkedProject, row, existing, input, date, session,
       managed: !scope.monitorOnly && includes(scope.managed, clientId), period: catalogTask?.period });
+    if (completedId) completed.add(completedId);
     if (row.status === 'incomplete' && row.workflowStatus !== 'pending_review') row.incompleteReason = existing?.incompleteReason;
     saved.push(row);
   }
@@ -294,14 +291,16 @@ async function saveDay(user, models, scope, { date, key, entries, version, revie
   }
   const submission = previous || new models.Submission({ _id: key, memberId: scope.own, date });
   const initial = !previous;
-  if (!initial && JSON.stringify(saved.map(comparableEntry)) === JSON.stringify(previous.entries.map(comparableEntry))) {
+  if (!initial && !completed.size && JSON.stringify(saved.map(comparableEntry)) === JSON.stringify(previous.entries.map(comparableEntry))) {
     return submission;
   }
-  await validateBudgets(models, scope.own, date, budgetCatalog, saved, previous?.entries || [], session);
+  const [after] = await projectWorkflowStatuses([{ entries: saved }], undefined, session);
+  await validateBudgets(models, scope.own, date, budgetCatalog, after.entries, before?.entries || [], session);
   submission.memberName = user.name;
   submission.entries = saved;
   markUnsent(submission);
   await submission.save({ session });
+  await validateLinkedCompletion(models, user, [...completed], session, submission._id);
   return submission;
 }
 
@@ -334,7 +333,7 @@ r.patch('/day/:date/members/:memberId/entries/:id/status', route(async (req, res
   if (!['incomplete', 'complete'].includes(status)) fail('Choose a valid status');
   const reason = status === 'incomplete' && req.body.reason !== undefined ? textValue(req.body.reason, 500) : undefined;
 
-  const submission = await models.Submission.db.transaction(async (session) => {
+  const submission = await withBudgetTransaction(models, async (session) => {
     const doc = await models.Submission.findById(`${memberId}:${date}`).session(session);
     const entry = doc?.entries.id(entryId);
     if (!entry) throw new HttpError(404, 'Task entry not found');
@@ -369,6 +368,10 @@ r.patch('/day/:date/members/:memberId/entries/:id/status', route(async (req, res
     if (doc.isModified()) {
       if (!graceDay) markUnsent(doc);
       await doc.save({ session });
+      if (!wasComplete && entry.status === 'complete') {
+        if (task) await validateLinkedCompletion(models, req.user, [String(task._id)], session);
+        else await validateCompletedEntries(models, req.user, [doc.toObject()], (row) => String(row._id) === entryId, session);
+      }
     }
     return doc;
   });
