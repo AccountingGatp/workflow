@@ -94,6 +94,16 @@ const submissionArchiveSchema = new Schema({
 
 export const sharedBudgetId = 'shared-project-budgets';
 
+export async function withBudgetTransaction(models, update) {
+  await models.BudgetRevision.updateOne({ _id: sharedBudgetId }, { $setOnInsert: { revision: 0 } }, { upsert: true })
+    .catch((error) => { if (error.code !== 11000) throw error; });
+  return models.Submission.db.transaction(async (session) => {
+    // Serialize changes that can consume the same project budget.
+    await models.BudgetRevision.updateOne({ _id: sharedBudgetId }, { $inc: { revision: 1 } }, { session });
+    return update(session);
+  });
+}
+
 const reportSchema = new Schema({ _id: String, state: text, startedAt: Date, expiresAt: Date });
 reportSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 

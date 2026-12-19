@@ -341,6 +341,17 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
     assert.equal((await getDay(employee, '2026-10-12')).catalog.find((task) => task.title === 'Weekly report').remainingHours, 3);
     assert.equal((await getDay(employee, '2026-11-01')).catalog.find((task) => task.title === 'Month end').remainingHours, 8);
 
+    const openMonthEnd = await log(lead, '2026-10-08', [{ ...time('Month end', 7), status: 'incomplete' }]);
+    const monthEndStatusPath = `/day/2026-10-08/members/${lead._id}/entries/${openMonthEnd.entries[0]._id}/status`;
+    const monthEndRemaining = async () =>
+      (await getDay(employee, '2026-10-09')).catalog.find((task) => task.title === 'Month end').remainingHours;
+    assert.equal(await monthEndRemaining(), 7);
+    const closedMonthEnd = await request(lead, monthEndStatusPath, 'PATCH', { status: 'complete', version: openMonthEnd.version });
+    assert.equal(await monthEndRemaining(), 0);
+    const reopenedMonthEnd = await request(lead, monthEndStatusPath, 'PATCH', { status: 'incomplete', version: closedMonthEnd.version });
+    assert.equal(await monthEndRemaining(), 7);
+    await log(lead, '2026-10-08', [], 200, reopenedMonthEnd.version);
+
     const shared = await ProjectWorkItem.create({ client: client._id, project: project._id, title: 'New client work' });
     const linked = await log(employee, '2026-10-09', [{ ...time(shared.title, 1), workItemId: String(shared._id) }]);
     const linkedTask = await request(employee, `/tasks/${linked.entries[0].workflowTaskId}`);
@@ -373,13 +384,23 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
     const early = await log(employee, '2026-10-19', [payrollEntry]);
     const next = await getDay(employee, '2026-10-20');
     const payrollBudget = next.catalog.find((row) => row.workItemId === String(payroll._id));
-    assert.equal(payrollBudget.remainingHours, 2);
+    assert.equal(payrollBudget.remainingHours, 4);
     assert.equal(payrollBudget.period, 'weekly');
     assert.equal(next.workItems.find((row) => row.id === String(payroll._id)).description, payroll.notes);
-    await log(employee, '2026-10-20', [{ ...payrollEntry, hours: 2.01 }], 400);
-    const later = await log(employee, '2026-10-20', [payrollEntry]);
+    const later = await log(employee, '2026-10-20', [{ ...payrollEntry, hours: 2.01 }]);
     assert.equal(later.entries[0].workflowTaskId, early.entries[0].workflowTaskId);
     assert.equal(await Task.countDocuments({ template: payrollSchedule._id }), 1);
+    const payrollTaskPath = `/tasks/${later.entries[0].workflowTaskId}`;
+    const payrollStatusPath = `/day/2026-10-20/members/${employee._id}/entries/${later.entries[0]._id}/status`;
+    await request(employee, payrollStatusPath, 'PATCH', { status: 'complete', version: later.version }, 400);
+    await request(employee, payrollTaskPath, 'PATCH', { status: 'done' }, 400);
+    assert.equal((await request(employee, payrollTaskPath)).status, 'todo');
+    const adjusted = await log(employee, '2026-10-20', [{ ...later.entries[0], hours: 2 }], 200, later.version);
+    const completedPayroll = await request(employee, payrollStatusPath, 'PATCH', { status: 'complete', version: adjusted.version });
+    assert.equal((await getDay(lead, '2026-10-21')).catalog.find((row) => row.workItemId === String(payroll._id)).remainingHours, 0);
+    await request(employee, payrollStatusPath, 'PATCH', { status: 'incomplete', version: completedPayroll.version });
+    assert.equal((await getDay(lead, '2026-10-21')).catalog.find((row) => row.workItemId === String(payroll._id)).remainingHours, 4);
+    assert.equal((await getDay(employee, '2026-10-20')).submission.entries[0].hours, 2);
     assert.equal((await getDay(employee, '2026-10-26')).catalog.find((row) => row.workItemId === String(payroll._id)).remainingHours, 4);
 
     const leadCustomDate = '2026-10-27';
