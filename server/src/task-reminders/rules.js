@@ -4,7 +4,6 @@ import { validTime } from '../daily-work/settings.js';
 import { slackChannelIdPattern, slackPerson } from '../daily-work/slack.js';
 import { reminderStatuses } from './model.js';
 
-const statusLabel = { pending: 'Pending', in_progress: 'In progress', completed: 'Completed' };
 // The scheduler runs every five minutes, so a later time could slip past midnight.
 export const latestTime = '23:45';
 
@@ -46,17 +45,14 @@ export const dueFilter = (date, time) => ({
   status: { $ne: 'completed' }, dueDate: { $lte: date }, remindAt: { $lte: time }, lastRunOn: { $ne: date },
 });
 
-const escape = (value) => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+const escape = (value) => String(value).replace(/\s+/g, ' ').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 const longDate = new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' });
 
 function reminderText(row, date) {
   const late = Math.round((Date.parse(date) - Date.parse(row.dueDate)) / 86400000);
   return [
-    `Client: ${escape(row.client)}`,
-    `Task: *${escape(row.task)}*`,
-    `Assigned to: ${row.assignee ? slackPerson(row.assignee.name, row.assignee.slackUserId) : 'Unknown'}`,
-    `Due date: ${longDate.format(new Date(row.dueDate))}${late > 0 ? ` (${late} ${late === 1 ? 'day' : 'days'} overdue)` : ''}`,
-    `Status: ${statusLabel[row.status]}`,
+    `${row.assignee ? slackPerson(row.assignee.name, row.assignee.slackUserId) : 'Unknown'}: ${escape(row.client)} - *${escape(row.task)}*`,
+    `Due: ${longDate.format(new Date(row.dueDate))}${late > 0 ? ` (${late} ${late === 1 ? 'day' : 'days'} overdue)` : ''}`,
   ].join('\n');
 }
 
@@ -67,22 +63,26 @@ export function reminderMessages(rows, date, limit = 3500) {
     ['Due Today', rows.filter((row) => row.dueDate === date)],
     ['Upcoming', rows.filter((row) => row.dueDate > date)],
   ];
+  const title = ':bell: *Task Reminder*';
+  const footer = '\n\nPlease complete the task by its due date and update its status in Workflow.';
   const messages = [];
-  let current = null;
+  let current;
   for (const [heading, items] of groups) {
-    let headed = null;
+    const section = `\n\n*${heading}*`;
+    let needsHeading = true;
     for (const row of items) {
-      const body = reminderText(row, date);
-      if (!current || current.text.length + body.length > limit) {
-        current = { text: ':bell: *Daily Task Reminder*', ids: [] };
+      const body = `\n\n${reminderText(row, date)}`;
+      if (!current || current.text.length + (needsHeading ? section.length : 0) + body.length + footer.length > limit) {
+        current = { text: title, ids: [] };
         messages.push(current);
+        needsHeading = true;
       }
-      if (headed !== current) current.text += `\n\n*${heading}*`;
-      headed = current;
-      current.text += `\n\n${body}`;
+      if (needsHeading) current.text += section;
+      needsHeading = false;
+      current.text += body;
       current.ids.push(row._id);
     }
   }
-  for (const message of messages) message.text += '\n\nPlease complete the task by its due date and update its status.';
+  for (const message of messages) message.text += footer;
   return messages;
 }

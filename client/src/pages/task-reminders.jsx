@@ -208,11 +208,15 @@ export default function TaskReminders() {
       {loading && <Skeleton rows={3} />}
       {data && <div className="card">
         {!visible.length ? <Empty icon={Bell} title={reminders.length ? 'No reminders match these filters' : 'No task reminders yet'} /> :
-          <div className="table-wrap"><table className="task-reminder-table">
-            <thead><tr><th>Task</th><th>Responsible</th><th>Due date</th><th>Reminder</th><th>Status</th><th aria-label="Actions" /></tr></thead>
+          <div className="table-wrap task-reminder-scroll" tabIndex={0} role="region" aria-label="Task reminders list"><table className="task-reminder-table">
+            <thead><tr>
+              <th scope="col">Name</th><th scope="col">Client</th><th scope="col">Task</th><th scope="col">Due date</th>
+              <th scope="col">Reminder</th><th scope="col">Status</th><th scope="col" aria-label="Actions" />
+            </tr></thead>
             <tbody>{visible.map((row) => <tr key={row._id}>
-              <td className="task-reminder-title"><strong>{row.task}</strong><div className="small muted">{row.client}</div></td>
               <td>{row.assignee?.name || 'Unknown'}<div className="small muted">Set by {row.createdBy?.name || 'Unknown'}</div></td>
+              <td className="task-reminder-client">{row.client}</td>
+              <td className="task-reminder-title"><strong>{row.task}</strong></td>
               <td style={{ whiteSpace: 'nowrap' }}>{dateLabel.format(new Date(row.dueDate))}<div><DueBadge reminder={row} today={data.today} /></div></td>
               <td><div className="task-reminder-destination">{timeLabel.format(new Date(`2000-01-01T${row.remindAt}Z`))}
                 <span className="small muted">{channelLabel(row, channels)}</span></div>
