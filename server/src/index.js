@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import app, { ready, handleErrors } from './app.js';
 import { startMailSync } from './services/gmail.js';
 import { runDailyWorkJobs } from './daily-work/jobs.js';
+import { runTaskReminders } from './task-reminders/jobs.js';
 import { startScheduler } from './services/recurrence.js';
 
 const PORT = process.env.PORT || 4000;
@@ -25,4 +26,7 @@ startMailSync();
 const dailyWorkTick = () => runDailyWorkJobs().catch((error) => console.error('Daily Work jobs:', error.message));
 dailyWorkTick();
 setInterval(dailyWorkTick, 60000).unref();
+const taskReminderTick = () => runTaskReminders().catch((error) => console.error('Task reminders:', error.message));
+taskReminderTick();
+setInterval(taskReminderTick, 60000).unref();
 app.listen(PORT, () => console.log(`✓ API on http://localhost:${PORT}`));

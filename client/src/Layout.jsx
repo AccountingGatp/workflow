@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
-  LayoutDashboard, CalendarCheck, CheckSquare, FolderKanban, Users, Repeat, ShieldCheck, History, LogOut, Menu, Moon, Sun, Settings, Workflow, Mail as MailIcon,
+  Bell, LayoutDashboard, CalendarCheck, CheckSquare, FolderKanban, Users, Repeat, ShieldCheck, History, LogOut, Menu, Moon, Sun, Settings, Workflow, Mail as MailIcon,
 } from 'lucide-react';
 import { useAuth, useApi, useToast, ROLE_LABEL } from './lib.jsx';
 import { Avatar, BrandName } from './ui.jsx';
@@ -56,6 +56,7 @@ export default function Layout({ mailEnabled }) {
         <div className="brand"><BrandName /></div>
         {!can.super && item(can.hr ? '/my-work' : '/', CheckSquare, 'My work')}
         {item('/daily-work', CalendarCheck, 'Daily Work')}
+        {can.manage && item('/task-reminders', Bell, 'Task Reminders')}
         {(can.manage || can.hr) && item('/overview', LayoutDashboard, 'Overview')}
         {mailEnabled && item('/mail', MailIcon, 'Mail')}
         {item('/clients', FolderKanban, 'Projects')}

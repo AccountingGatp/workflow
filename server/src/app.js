@@ -9,6 +9,8 @@ import peopleRoutes, { updatePersonLeave } from './routes/people.js';
 import clientRoutes from './routes/clients.js';
 import dailyWorkRoutes from './daily-work/routes.js';
 import { runDailyWorkJobs } from './daily-work/jobs.js';
+import taskReminderRoutes from './task-reminders/routes.js';
+import { runTaskReminders } from './task-reminders/jobs.js';
 import workRoutes from './routes/work.js';
 import automationRoutes from './routes/automations.js';
 import plannerRoutes from './routes/planner.js';
@@ -94,6 +96,8 @@ const cronAuth = (req, res, next) => (process.env.CRON_SECRET && req.headers.aut
 app.get('/api/cron/recurring', cronAuth, async (_req, res) => res.json({ created: await generateRecurringTasks() }));
 app.get('/api/cron/mail', cronAuth, async (_req, res) => { await syncAllAccounts(); res.json({ ok: true }); });
 
+app.get('/api/cron/task-reminders', cronAuth, ah(async (_req, res) => res.json({ sent: await runTaskReminders() })));
+
 app.get('/api/cron/daily-work', cronAuth, async (_req, res) => {
   const projectImport = process.env.WORKFLOW_PROJECT_IMPORT;
   if (projectImport) {
@@ -136,6 +140,7 @@ app.get('/api/cron/daily-work', cronAuth, async (_req, res) => {
   res.json({ ok: true });
 });
 app.use('/api/daily-work', requireAuth, dailyWorkRoutes);
+app.use('/api/task-reminders', requireAuth, taskReminderRoutes);
 
 app.use('/api/auth', authRoutes);
 app.get('/api/settings/mail', requireAuth, ah(async (_req, res) => res.json({ enabled: await mailEnabled() })));

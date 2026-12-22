@@ -130,6 +130,17 @@ Daily Work uses the hours and recurrence in the Clients task list when both are 
 
 Each Daily Work project receives a Review task automatically. The four eligible users are the unique active Admin/TL accounts whose first names are Simran, Krupali, Jaini, and Riddhi. Their Review limit is one hour per person per day across all projects. Daily Work uses MongoDB transactions to enforce hour limits across simultaneous saves, so the Daily Work database must be a replica set or a sharded cluster. Local demo mode starts a single-node replica set.
 
+## Task Reminders
+
+Super Admins, Managers and TLs can open **Task Reminders** in the sidebar to set a reminder with a client or project, task, responsible person, due date and reminder time (IST).
+
+- A reminder posts to Slack on its due date at its time. If it is overdue, it posts every day at that time until its status is Completed. Weekends are included.
+- Super Admins see every reminder. Managers and TLs see the ones they set or are responsible for.
+- Reminders are stored in their own `task_reminders` collection. They do not create or change Workflow tasks or Daily Work entries.
+- It uses the Daily Work Slack bot (`DAILY_WORK_SLACK_TOKEN`). Set `TASK_REMINDER_SLACK_CHANNEL` to post in a separate channel, and invite the bot there. Otherwise reminders go to `DAILY_WORK_SLACK_CHANNEL`.
+- The responsible person is tagged when their Slack member ID is saved under People. Otherwise their name is shown.
+- Vercel Cron checks every five minutes and requires `CRON_SECRET`.
+
 ## Workflow MCP
 
 The production MCP URL is `https://workflow.gatpsolutions.com/api/mcp`. In Workflow, open **MCP Connections** to find the URL for the current deployment and revoke your connections.
