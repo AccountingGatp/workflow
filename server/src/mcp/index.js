@@ -10,6 +10,11 @@ import { assignMasterTask, createMasterTask, listMasterTaskAssignees, setMasterT
 import { listDailyWork, listLeave, listMasterTasks, withTaskAutomation } from './reads.js';
 import { dateValue } from '../daily-work/dates.js';
 import { automationCode as codeForTask, automationCodes } from '../services/task-automation.js';
+import { reminderStatuses } from '../task-reminders/model.js';
+import {
+  createReminder, deleteReminder, getReminder, listReminders, reminderChannels, reminderOptions,
+  sendReminder, setReminderStatus, updateReminder,
+} from '../task-reminders/service.js';
 import { createWorkflowOAuth, READ, WRITE, DELETE } from './oauth.js';
 
 import { previewDailyWorkCleanup, deleteDailyWorkActivity } from '../daily-work/cleanup.js';
@@ -22,7 +27,72 @@ const ids = z.array(id).max(25);
 const page = z.number().int().min(1).max(100000).optional();
 const pageSize = z.number().int().min(1).max(50).optional();
 const cleanupSelection = { memberIds: z.array(id).min(1).max(20), from: date, to: date };
+const reminderStatus = z.enum(reminderStatuses);
+const reminderFields = {
+  client: z.string().trim().min(1).max(200),
+  task: z.string().trim().min(1).max(200),
+  assignee: id,
+  dueDate: date,
+  remindAt: z.string().regex(/^\d{2}:\d{2}$/),
+  status: reminderStatus.optional(),
+  channelId: z.string().max(32).nullable().optional(),
+  channelName: z.string().max(80).nullable().optional(),
+};
 const tools = [
+  {
+    name: 'list_task_reminders', title: 'List task reminders',
+    description: 'List task reminders within the connected account’s access. Optionally filter by Pending, Completed or responsible person ID. Dates and times are in India Standard Time.',
+    inputSchema: { status: reminderStatus.optional(), assignee: id.optional(), page, pageSize },
+    run: (user, query) => listReminders(user, { ...query, pageSize: query.pageSize || 25 }),
+  },
+  {
+    name: 'get_task_reminder', title: 'Get a task reminder',
+    description: 'Read one accessible reminder by its exact ID, including its Slack destination, schedule and delivery status.',
+    inputSchema: { reminderId: id },
+    run: async (user, { reminderId }) => ({ reminder: await getReminder(user, reminderId) }),
+  },
+  {
+    name: 'list_task_reminder_options', title: 'List reminder people and clients',
+    description: 'Find active people and their Workflow IDs for reminder assignments, and the names of visible clients.',
+    inputSchema: {},
+    run: reminderOptions,
+  },
+  {
+    name: 'list_task_reminder_channels', title: 'List reminder Slack channels', openWorld: true,
+    description: 'List Slack channels joined by the Workflow bot, with names and IDs. Private channel discovery is limited to Super Admins. The default reminder channel can be used without an ID.',
+    inputSchema: {},
+    run: reminderChannels,
+  },
+  {
+    name: 'create_task_reminder', title: 'Create a task reminder', write: true,
+    description: 'Create a Slack reminder for a client or project and one responsible person. Supply the person’s Workflow ID, a due date, and a 24-hour reminder time in IST up to 23:45. Use Pending by default. Supply an optional Slack channel ID and display name, or omit both to use the default channel. This schedules Slack delivery on the due date and each day until completed.',
+    inputSchema: reminderFields,
+    run: async (user, body) => ({ reminder: await createReminder(user, body) }),
+  },
+  {
+    name: 'update_task_reminder', title: 'Edit a task reminder', write: true,
+    description: 'Edit one reminder by exact ID. Supply only the fields to change. Set channelId to null to restore the default Slack destination. Times use 24-hour IST.',
+    inputSchema: { reminderId: id, ...z.object(reminderFields).partial().shape },
+    run: async (user, { reminderId, ...body }) => ({ reminder: await updateReminder(user, reminderId, body, { partial: true }) }),
+  },
+  {
+    name: 'set_task_reminder_status', title: 'Change a task reminder status', write: true,
+    description: 'Mark a reminder Completed to stop future Slack reminders, or Pending to reopen it.',
+    inputSchema: { reminderId: id, status: reminderStatus },
+    run: async (user, { reminderId, status }) => ({ reminder: await setReminderStatus(user, reminderId, status) }),
+  },
+  {
+    name: 'send_task_reminder_now', title: 'Send a reminder to Slack now', write: true, openWorld: true,
+    description: 'Immediately send one pending reminder to its configured Slack channel. This counts as today’s scheduled delivery. Confirm with the user before sending an external message.',
+    inputSchema: { reminderId: id },
+    run: (user, { reminderId }) => sendReminder(user, reminderId),
+  },
+  {
+    name: 'delete_task_reminder', title: 'Delete a task reminder', destructive: true,
+    description: 'Super Admin with delete access only. Permanently remove one reminder by exact ID and stop its future deliveries. Confirm the individual reminder with the user before deleting it. Previous Slack messages remain in Slack.',
+    inputSchema: { reminderId: id },
+    run: (user, { reminderId }) => deleteReminder(user, reminderId),
+  },
   {
     name: 'list_recurring_tasks', title: 'List recurring tasks',
     description: 'List recurring templates within your Workflow portfolio. Filter by client, project or assignee. Includes exact template IDs and current assignments.',
@@ -181,7 +251,7 @@ function mcpServer(auth, resourceMetadataUrl) {
     const securitySchemes = [{ type: 'oauth2', scopes: [scope] }];
     server.registerTool(tool.name, {
       title: tool.title, description: tool.description, inputSchema: tool.inputSchema,
-      annotations: { readOnlyHint: scope === READ, destructiveHint: !!tool.destructive, openWorldHint: false },
+      annotations: { readOnlyHint: scope === READ, destructiveHint: !!tool.destructive, openWorldHint: !!tool.openWorld },
       _meta: { securitySchemes },
     }, async (args) => {
       if (!auth?.scopes.includes(scope)) {
