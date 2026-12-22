@@ -14,11 +14,11 @@ const at = (date, time) => new Date(`${date}T${time}:00+05:30`);
 
 test('long reminder lists split without losing or repeating a task', () => {
   const rows = Array.from({ length: 70 }, (_, i) => ({ _id: i, client: 'A & B', task: `T${i}`, status: 'pending',
-    assignee: { name: 'Palak' }, dueDate: i < 35 ? '2026-12-20' : '2026-12-22' }));
+    assignee: { name: 'Palak' }, dueDate: i < 35 ? '2026-12-22' : '2026-12-20' }));
   const messages = reminderMessages(rows, '2026-12-22');
   assert.ok(messages.length > 1 && messages.every(({ text }) => text.length <= 3500));
   assert.deepEqual(messages.flatMap(({ ids }) => ids), rows.map(({ _id }) => _id));
-  assert.match(messages[0].text, /\*Overdue\*[\s\S]*Palak: A &amp; B - \*T0\*\nDue: 20 December 2026 \(2 days overdue\)/);
+  assert.match(messages.map(({ text }) => text).join('\n'), /\*Overdue\*[\s\S]*Palak: A &amp; B - \*T35\*\nDue: 20 December 2026 \(2 days overdue\)/);
 });
 
 test('reminder input is validated', () => {
@@ -104,7 +104,6 @@ test('task reminders: access, due and overdue schedule, completion and Slack ret
     assert.doesNotMatch(defaultPost.text, /Task A/);
     assert.equal(selectedPost.text, [
       ':bell: *Task Reminder*',
-      '*Due Today*',
       '<@U123PALAK>: Bluntd - *Task A*\nDue: 22 December 2026',
       'Please complete the task by its due date and update its status in Workflow.',
     ].join('\n\n'));
@@ -120,7 +119,7 @@ test('task reminders: access, due and overdue schedule, completion and Slack ret
     assert.match(posts.at(-1).text, /Task A[\s\S]*1 day overdue/);
     assert.equal(posts.at(-1).channel, 'C012AB3CD');
     assert.equal(await runTaskReminders(at('2026-12-23', '15:30')), 1);
-    assert.match(posts.at(-1).text, /\*Due Today\*[\s\S]*Task B/);
+    assert.match(posts.at(-1).text, /Task B\*\nDue: 23 December 2026/);
 
     slack = 'timeout';
     await runTaskReminders(at('2026-12-24', '10:00'));

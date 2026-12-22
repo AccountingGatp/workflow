@@ -59,8 +59,8 @@ function reminderText(row, date) {
 /** Groups reminders into Slack messages; long lists continue in another message. */
 export function reminderMessages(rows, date, limit = 3500) {
   const groups = [
+    ['', rows.filter((row) => row.dueDate === date)],
     ['Overdue', rows.filter((row) => row.dueDate < date)],
-    ['Due Today', rows.filter((row) => row.dueDate === date)],
     ['Upcoming', rows.filter((row) => row.dueDate > date)],
   ];
   const title = ':bell: *Task Reminder*';
@@ -68,7 +68,7 @@ export function reminderMessages(rows, date, limit = 3500) {
   const messages = [];
   let current;
   for (const [heading, items] of groups) {
-    const section = `\n\n*${heading}*`;
+    const section = heading ? `\n\n*${heading}*` : '';
     let needsHeading = true;
     for (const row of items) {
       const body = `\n\n${reminderText(row, date)}`;
