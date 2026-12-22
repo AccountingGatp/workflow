@@ -11,6 +11,7 @@ const schema = new Schema({
   dueDate: { type: String, required: true }, // YYYY-MM-DD in IST
   remindAt: { type: String, required: true }, // HH:mm in IST
   channelId: String,
+  channelName: { type: String, maxlength: 80 },
   status: { type: String, enum: reminderStatuses, default: 'pending' },
   createdBy: { type: Types.ObjectId, ref: 'User', required: true },
   lastRunOn: { type: String, default: null }, // IST date of the latest reminder; stops a second one that day

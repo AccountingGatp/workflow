@@ -242,6 +242,21 @@ tr:last-child td { border-bottom: 0; }
 tbody tr.clickable { cursor: pointer; }
 tbody tr.clickable:hover td { background: var(--surface-2); }
 
+/* Task Reminders */
+.task-reminders { gap: 12px; }
+.task-reminder-filters { display: flex; flex-wrap: wrap; gap: 8px; }
+.task-reminder-search { position: relative; flex: 2 1 250px; }
+.task-reminder-search svg { position: absolute; top: 50%; left: 10px; transform: translateY(-50%); color: var(--text-3); pointer-events: none; }
+.task-reminder-search .input { padding-left: 34px; }
+.task-reminder-filters .select { width: auto; min-width: 130px; max-width: 100%; flex: 1 1 140px; }
+.task-reminder-filters .input, .task-reminder-filters .select, .task-reminder-table .select { min-height: 34px; padding-block: 5px; }
+.task-reminder-table th, .task-reminder-table td { padding: 6px 10px; }
+.task-reminder-table .select { min-width: 112px; }
+.task-reminder-table .icon-btn { width: 32px; height: 32px; }
+.task-reminder-table td:last-child .row { gap: 2px; }
+.task-reminder-title { min-width: 150px; overflow-wrap: anywhere; }
+.task-reminder-destination { display: flex; flex-wrap: wrap; gap: 0 6px; align-items: baseline; overflow-wrap: anywhere; }
+
 /* Bars */
 .bar { height: 8px; border-radius: var(--r-full); background: var(--surface-3); overflow: hidden; display: flex; }
 .bar > span { height: 100%; }

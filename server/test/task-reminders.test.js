@@ -80,8 +80,10 @@ test('task reminders: access, due and overdue schedule, completion and Slack ret
     assert.deepEqual((await request(manager, '/channels')).channels, [{ id: 'C012AB3CD', name: 'team-work' }]);
     assert.equal((await request(owner, '/channels')).channels.length, 2);
     await request(manager, '', 'POST', draft('Invalid channel', '2026-12-22', { channelId: 'D012AB3CD' }), 400);
-    const a = await request(manager, '', 'POST', draft('Task A', '2026-12-22', { channelId: 'C012AB3CD' }), 201);
+    const a = await request(manager, '', 'POST', draft('Task A', '2026-12-22', { channelId: 'C012AB3CD', channelName: ' #team-work ' }), 201);
     assert.equal(a.channelId, 'C012AB3CD');
+    assert.equal(a.channelName, 'team-work');
+    assert.equal((await request(manager)).reminders.find(({ _id }) => _id === a._id).channelName, 'team-work');
     await request(manager, '', 'POST', draft('Task B', '2026-12-23', { remindAt: '15:30' }), 201);
     const c = await request(manager, '', 'POST', draft('Task C', '2026-12-20'), 201);
     await request(manager, '', 'POST', draft('Task D', '2026-12-19', { status: 'completed' }), 201);
@@ -126,10 +128,13 @@ test('task reminders: access, due and overdue schedule, completion and Slack ret
     await request(manager, `/${a._id}/send`, 'POST');
     assert.match(posts.at(-1).text, /Task A/);
     assert.equal(posts.at(-1).channel, 'C012AB3CD');
-    await request(manager, `/${a._id}`, 'PUT', draft('Task A', '2026-12-22', { channelId: 'G012AB3CD' }));
+    const named = await request(manager, `/${a._id}`, 'PUT',
+      draft('Task A', '2026-12-22', { channelId: 'G012AB3CD', channelName: 'Manager Work' }));
+    assert.equal(named.channelName, 'Manager Work');
     await request(manager, `/${a._id}/send`, 'POST');
     assert.equal(posts.at(-1).channel, 'G012AB3CD');
-    await request(manager, `/${a._id}`, 'PUT', draft('Task A', '2026-12-22', { channelId: '' }));
+    const cleared = await request(manager, `/${a._id}`, 'PUT', draft('Task A', '2026-12-22', { channelId: '' }));
+    assert.equal(cleared.channelName, null);
     await request(manager, `/${a._id}/send`, 'POST');
     assert.equal(posts.at(-1).channel, 'CREMIND');
     await request(manager, `/${c._id}/send`, 'POST', undefined, 409);

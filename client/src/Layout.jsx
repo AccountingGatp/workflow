@@ -56,12 +56,12 @@ export default function Layout({ mailEnabled }) {
         <div className="brand"><BrandName /></div>
         {!can.super && item(can.hr ? '/my-work' : '/', CheckSquare, 'My work')}
         {item('/daily-work', CalendarCheck, 'Daily Work')}
-        {can.manage && item('/task-reminders', Bell, 'Task Reminders')}
         {(can.manage || can.hr) && item('/overview', LayoutDashboard, 'Overview')}
         {mailEnabled && item('/mail', MailIcon, 'Mail')}
         {item('/clients', FolderKanban, 'Projects')}
         {(can.manage || can.hr) && item('/recurring', Repeat, 'Recurring work')}
         <div className="nav-label">Organisation</div>
+        {can.manage && item('/task-reminders', Bell, 'Task Reminders')}
         {item('/automations', Workflow, 'Automations')}
         {(can.super || can.hr) && item('/people', Users, 'People')}
         {can.manage && item('/mcp-connections', ShieldCheck, 'MCP Connections')}
