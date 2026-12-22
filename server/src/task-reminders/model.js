@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 
 const { Schema, model, Types } = mongoose;
-export const reminderStatuses = ['pending', 'in_progress', 'completed'];
+export const reminderStatuses = ['pending', 'completed'];
 
 /** Manager-set Slack reminders. Independent of Workflow tasks and Daily Work. */
 const schema = new Schema({

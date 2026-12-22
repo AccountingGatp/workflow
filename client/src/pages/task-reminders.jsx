@@ -4,7 +4,7 @@ import { api, useApi, useToast } from '../lib.jsx';
 import { Badge, Empty, ErrorBox, Modal, PageHead, Skeleton } from '../ui.jsx';
 
 const path = '/task-reminders';
-const statuses = { pending: 'Pending', in_progress: 'In progress', completed: 'Completed' };
+const statuses = { pending: 'Pending', completed: 'Completed' };
 const filters = { open: 'All open', overdue: 'Overdue', today: 'Due today', upcoming: 'Upcoming', completed: 'Completed' };
 const deliveryLabels = { sent: 'Sent', sending: 'Sending', failed: 'Slack refused it', uncertain: 'Not confirmed by Slack' };
 const dateLabel = new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric' });

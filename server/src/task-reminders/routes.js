@@ -27,7 +27,9 @@ async function checkAssignee(id) {
 
 r.get('/', ah(async (req, res) => {
   const reminders = await TaskReminder.find(scope(req.user)).sort({ dueDate: 1, remindAt: 1 }).populate(people).lean();
-  res.json({ today: clock().date, slackConfigured: remindersConfigured(), reminders });
+  // Reminders saved before the two-status workflow are still open.
+  const list = reminders.map((row) => row.status === 'in_progress' ? { ...row, status: 'pending' } : row);
+  res.json({ today: clock().date, slackConfigured: remindersConfigured(), reminders: list });
 }));
 
 r.get('/options', ah(async (req, res) => {

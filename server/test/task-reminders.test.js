@@ -24,7 +24,7 @@ test('long reminder lists split without losing or repeating a task', () => {
 test('reminder input is validated', () => {
   const valid = { client: 'Bluntd', task: 'Bank', assignee: 'a'.repeat(24), dueDate: '2026-12-22', remindAt: '10:00' };
   assert.equal(parseReminder(valid).status, 'pending');
-  for (const change of [{ client: ' ' }, { task: null }, { assignee: { $ne: null } }, { dueDate: '2026-02-30' }, { remindAt: '23:50' }, { status: 'x' }]) {
+  for (const change of [{ client: ' ' }, { task: null }, { assignee: { $ne: null } }, { dueDate: '2026-02-30' }, { remindAt: '23:50' }, { status: 'x' }, { status: 'in_progress' }]) {
     assert.throws(() => parseReminder({ ...valid, ...change }), { status: 400 });
   }
 });
@@ -87,7 +87,11 @@ test('task reminders: access, due and overdue schedule, completion and Slack ret
     await request(manager, '', 'POST', draft('Task B', '2026-12-23', { remindAt: '15:30' }), 201);
     const c = await request(manager, '', 'POST', draft('Task C', '2026-12-20'), 201);
     await request(manager, '', 'POST', draft('Task D', '2026-12-19', { status: 'completed' }), 201);
-    assert.equal((await request(owner)).reminders.length, 4);
+    await TaskReminder.collection.updateOne({ _id: new mongoose.Types.ObjectId(c._id) }, { $set: { status: 'in_progress' } });
+    const ownerReminders = (await request(owner)).reminders;
+    assert.equal(ownerReminders.length, 4);
+    assert.equal(ownerReminders.find(({ _id }) => _id === c._id).status, 'pending');
+    await request(manager, `/${a._id}/status`, 'PATCH', { status: 'in_progress' }, 400);
     assert.equal((await request(other)).reminders.length, 0);
     await request(other, `/${a._id}`, 'DELETE', undefined, 404);
     await request(other, `/${a._id}/status`, 'PATCH', { status: 'completed' }, 404);
