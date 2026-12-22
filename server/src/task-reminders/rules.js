@@ -22,8 +22,11 @@ export function parseReminder(body) {
   if (channelId != null && channelId !== '' && (typeof channelId !== 'string' || !slackChannelIdPattern.test(channelId))) {
     throw new HttpError(400, 'Enter a valid Slack channel ID');
   }
+  const channelName = typeof value.channelName === 'string' ? value.channelName.trim().replace(/^#/, '').trim() : '';
+  if (channelName.length > 80) throw new HttpError(400, 'Enter a channel name of up to 80 characters');
   return {
     ...(value.channelId !== undefined && { channelId: channelId || null }),
+    ...(value.channelName !== undefined && { channelName: channelId ? channelName || null : null }),
     client: text(value.client, 'a client or project'),
     task: text(value.task, 'a task'),
     assignee: value.assignee,

@@ -53,6 +53,7 @@ r.post('/', ah(async (req, res) => {
 r.put('/:id', ah(async (req, res) => {
   const reminder = await findReminder(req);
   const values = parseReminder(req.body);
+  if ('channelId' in values && values.channelId !== reminder.channelId && !('channelName' in values)) values.channelName = null;
   if (String(reminder.assignee) !== values.assignee) await checkAssignee(values.assignee);
   const moved = reminder.dueDate !== values.dueDate || reminder.remindAt !== values.remindAt;
   // Moving a reminder to later today lets it send again at the new time.

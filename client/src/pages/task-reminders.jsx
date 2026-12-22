@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Bell, Pencil, Plus, Send, Trash2 } from 'lucide-react';
+import { Bell, Pencil, Plus, Search, Send, Trash2 } from 'lucide-react';
 import { api, useApi, useToast } from '../lib.jsx';
 import { Badge, Empty, ErrorBox, Modal, PageHead, Skeleton } from '../ui.jsx';
 
@@ -25,10 +25,10 @@ function DueBadge({ reminder, today }) {
   return <Badge cls="b-primary">{days === 1 ? 'Tomorrow' : `In ${days} days`}</Badge>;
 }
 
-function channelLabel(id, channels) {
-  if (!id) return 'Default reminder channel';
-  const option = channels.find((channel) => channel.id === id);
-  return option ? `#${option.name}` : id;
+function channelLabel({ channelId, channelName }, channels) {
+  if (!channelId) return 'Default channel';
+  const name = channelName || channels.find(({ id }) => id === channelId)?.name;
+  return name ? `#${name}` : channelId;
 }
 
 function ReminderEditor({ reminder, options, channels, channelsUnavailable, onClose, onSaved }) {
@@ -36,6 +36,7 @@ function ReminderEditor({ reminder, options, channels, channelsUnavailable, onCl
     client: reminder.client || '', task: reminder.task || '', assignee: reminder.assignee?._id || '',
     dueDate: reminder.dueDate, remindAt: reminder.remindAt || '10:00', status: reminder.status || 'pending',
     channelId: reminder.channelId || '',
+    channelName: reminder.channelName || channels.find(({ id }) => id === reminder.channelId)?.name || '',
   });
   const [manualChannel, setManualChannel] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -90,20 +91,29 @@ function ReminderEditor({ reminder, options, channels, channelsUnavailable, onCl
         <select className="select" value={manualChannel ? 'manual' : draft.channelId} onChange={(event) => {
           const channelId = event.target.value;
           setManualChannel(channelId === 'manual');
-          if (channelId !== 'manual') setDraft((previous) => ({ ...previous, channelId }));
+          if (channelId !== 'manual') setDraft((previous) => ({
+            ...previous, channelId, channelName: channels.find(({ id }) => id === channelId)?.name || '',
+          }));
         }}>
-          <option value="">Default reminder channel</option>
+          <option value="">Default channel</option>
           {channels.map(({ id, name }) => <option key={id} value={id}>#{name}</option>)}
           {draft.channelId && !channels.some(({ id }) => id === draft.channelId) &&
-            <option value={draft.channelId}>{draft.channelId}</option>}
-          <option value="manual">Enter a channel ID</option>
+            <option value={draft.channelId}>{channelLabel(draft, channels)}</option>}
+          <option value="manual">Enter a channel ID and name</option>
         </select>
       </label>
-      {manualChannel && <label className="field">Slack channel ID
-        <input className="input" required pattern="[CcGg][A-Za-z0-9]{8,31}" maxLength={32} placeholder="C012AB3CD"
-          value={draft.channelId} onChange={set('channelId')} />
-        <span className="hint">Copy the channel ID from its Slack details and invite the Workflow bot.</span>
-      </label>}
+      {manualChannel && <>
+        <div className="grid grid-2">
+          <label className="field">Slack channel ID
+            <input className="input" required pattern="[CcGg][A-Za-z0-9]{8,31}" maxLength={32} placeholder="C012AB3CD"
+              value={draft.channelId} onChange={set('channelId')} />
+          </label>
+          <label className="field">Channel name (optional)
+            <input className="input" maxLength={80} placeholder="team-meet" value={draft.channelName} onChange={set('channelName')} />
+          </label>
+        </div>
+        <p className="hint">Copy the ID from the channel’s Slack details. The name is how the channel appears in Workflow.</p>
+      </>}
       {channelsUnavailable && !manualChannel &&
         <p className="small muted">Slack channels could not be loaded. You can enter a channel ID instead.</p>}
       <p className="hint">Slack posts on the due date at this time, then every day until the status is Completed. If the time has already passed today, it posts within a few minutes.</p>
@@ -116,15 +126,38 @@ export default function TaskReminders() {
   const { data, error, loading, reload } = useApi(path);
   const options = useApi(`${path}/options`);
   const channelList = useApi(data?.slackConfigured ? `${path}/channels` : null);
-  const channels = channelList.data?.channels || [];
   const toast = useToast();
   const [filter, setFilter] = useState('open');
+  const [search, setSearch] = useState('');
+  const [assigneeFilter, setAssigneeFilter] = useState('');
+  const [channelFilter, setChannelFilter] = useState('');
   const [editing, setEditing] = useState(null);
   const [deleting, setDeleting] = useState(null);
   const [busy, setBusy] = useState(null);
   const [actionError, setActionError] = useState(null);
   const reminders = data?.reminders || [];
-  const groups = Object.fromEntries(Object.keys(filters).map((key) => [key, reminders.filter((row) =>
+  const channelOptions = new Map((channelList.data?.channels || []).map((channel) => [channel.id, channel]));
+  const reminderChannels = new Map();
+  const assignees = new Map();
+  for (const row of reminders) {
+    if (row.assignee) assignees.set(row.assignee._id, row.assignee.name);
+    const id = row.channelId || 'default';
+    const saved = reminderChannels.get(id);
+    if (!saved || row.channelName) reminderChannels.set(id, row);
+    if (row.channelId && row.channelName && !channelOptions.has(id)) channelOptions.set(id, { id, name: row.channelName });
+  }
+  const channels = [...channelOptions.values()].sort((a, b) => a.name.localeCompare(b.name));
+  const byName = (a, b) => a[1].localeCompare(b[1]);
+  const channelFilters = [...reminderChannels].map(([id, row]) => [id, channelLabel(row, channels)]).sort(byName);
+  const terms = search.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  const matching = reminders.filter((row) => {
+    if (assigneeFilter && row.assignee?._id !== assigneeFilter) return false;
+    if (channelFilter && (row.channelId || 'default') !== channelFilter) return false;
+    const text = [row.task, row.client, row.assignee?.name, row.createdBy?.name, channelLabel(row, channels), row.channelId]
+      .filter(Boolean).join(' ').toLowerCase();
+    return terms.every((term) => text.includes(term));
+  });
+  const groups = Object.fromEntries(Object.keys(filters).map((key) => [key, matching.filter((row) =>
     key === 'open' ? row.status !== 'completed' : bucket(row, data.today) === key)]));
   const visible = groups[filter];
 
@@ -148,26 +181,43 @@ export default function TaskReminders() {
     <PageHead title="Task Reminders" subtitle="Slack reminders for due and overdue tasks. Times are in India Standard Time.">
       <button type="button" className="btn btn-primary" disabled={!data} onClick={() => setEditing({ dueDate: data.today })}><Plus size={18} />Add reminder</button>
     </PageHead>
-    <div className="stack">
+    <div className="stack task-reminders">
       <ErrorBox error={error || (!deleting && actionError)} />
       {data && !data.slackConfigured && <p className="form-note">Slack is not set up on this server, so reminders are saved but not sent.</p>}
+      {data && <div className="task-reminder-filters" role="group" aria-label="Search and filter reminders">
+        <label className="task-reminder-search">
+          <Search size={16} aria-hidden="true" />
+          <input className="input" type="search" aria-label="Search reminders"
+            placeholder="Search task, client, person or channel" value={search} onChange={(event) => setSearch(event.target.value)} />
+        </label>
+        <select className="select" aria-label="Filter by responsible person" value={assigneeFilter} onChange={(event) => setAssigneeFilter(event.target.value)}>
+          <option value="">All people</option>
+          {assigneeFilter && !assignees.has(assigneeFilter) && <option value={assigneeFilter}>No matching person</option>}
+          {[...assignees].sort(byName).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+        </select>
+        <select className="select" aria-label="Filter by Slack channel" value={channelFilter} onChange={(event) => setChannelFilter(event.target.value)}>
+          <option value="">All channels</option>
+          {channelFilter && !reminderChannels.has(channelFilter) && <option value={channelFilter}>No matching channel</option>}
+          {channelFilters.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+        </select>
+      </div>}
       {data && <div className="chips" role="group" aria-label="Filter reminders">
         {Object.entries(filters).map(([key, label]) => <button key={key} type="button" className={`chip ${filter === key ? 'on' : ''}`}
           aria-pressed={filter === key} onClick={() => setFilter(key)}>{label} ({groups[key].length})</button>)}
       </div>}
       {loading && <Skeleton rows={3} />}
       {data && <div className="card">
-        {!visible.length ? <Empty icon={Bell} title={reminders.length ? 'No reminders in this list' : 'No task reminders yet'} /> :
-          <div className="table-wrap"><table>
+        {!visible.length ? <Empty icon={Bell} title={reminders.length ? 'No reminders match these filters' : 'No task reminders yet'} /> :
+          <div className="table-wrap"><table className="task-reminder-table">
             <thead><tr><th>Task</th><th>Responsible</th><th>Due date</th><th>Reminder</th><th>Status</th><th aria-label="Actions" /></tr></thead>
             <tbody>{visible.map((row) => <tr key={row._id}>
-              <td style={{ minWidth: 180, overflowWrap: 'anywhere' }}><strong>{row.task}</strong><div className="small muted">{row.client}</div></td>
+              <td className="task-reminder-title"><strong>{row.task}</strong><div className="small muted">{row.client}</div></td>
               <td>{row.assignee?.name || 'Unknown'}<div className="small muted">Set by {row.createdBy?.name || 'Unknown'}</div></td>
               <td style={{ whiteSpace: 'nowrap' }}>{dateLabel.format(new Date(row.dueDate))}<div><DueBadge reminder={row} today={data.today} /></div></td>
-              <td style={{ whiteSpace: 'nowrap' }}>{timeLabel.format(new Date(`2000-01-01T${row.remindAt}Z`))}
-                <div className="small muted">{channelLabel(row.channelId, channels)}</div>
+              <td><div className="task-reminder-destination">{timeLabel.format(new Date(`2000-01-01T${row.remindAt}Z`))}
+                <span className="small muted">{channelLabel(row, channels)}</span></div>
                 <div className="small muted">{row.delivery ? `${deliveryLabels[row.delivery]} · ${sentLabel.format(new Date(row.deliveryAt))}` : 'Not sent yet'}</div></td>
-              <td><select className="select" style={{ minWidth: 135 }} aria-label={`Status of ${row.task}`} value={row.status} disabled={busy === row._id}
+              <td><select className="select" aria-label={`Status of ${row.task}`} value={row.status} disabled={busy === row._id}
                 onChange={(event) => { const status = event.target.value; act(row, 'Status updated.', () => api(`${path}/${row._id}/status`, { method: 'PATCH', body: { status } })); }}>
                 {Object.entries(statuses).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select></td>
