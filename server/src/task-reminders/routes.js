@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { ah, HttpError, requireRole } from '../middleware/auth.js';
 import { Client, User } from '../models/index.js';
 import { clock } from '../daily-work/dates.js';
+import { listSlackChannels } from '../daily-work/slack.js';
 import { isSuper, visibleClientIds } from '../services/access.js';
 import { remindersConfigured, sendReminderNow } from './jobs.js';
 import { TaskReminder } from './model.js';
@@ -36,6 +37,10 @@ r.get('/options', ah(async (req, res) => {
     Client.find({ status: { $ne: 'inactive' }, ...(visible && { _id: { $in: visible } }) }).select('name').sort('name').lean(),
   ]);
   res.json({ people: users.map(({ _id, name, slackUserId }) => ({ _id, name, slack: !!slackUserId })), clients: clients.map(({ name }) => name) });
+}));
+
+r.get('/channels', ah(async (req, res) => {
+  res.json(await listSlackChannels({ includePrivate: isSuper(req.user) }));
 }));
 
 r.post('/', ah(async (req, res) => {

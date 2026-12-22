@@ -25,11 +25,19 @@ function DueBadge({ reminder, today }) {
   return <Badge cls="b-primary">{days === 1 ? 'Tomorrow' : `In ${days} days`}</Badge>;
 }
 
-function ReminderEditor({ reminder, options, onClose, onSaved }) {
+function channelLabel(id, channels) {
+  if (!id) return 'Default reminder channel';
+  const option = channels.find((channel) => channel.id === id);
+  return option ? `#${option.name}` : id;
+}
+
+function ReminderEditor({ reminder, options, channels, channelsUnavailable, onClose, onSaved }) {
   const [draft, setDraft] = useState({
     client: reminder.client || '', task: reminder.task || '', assignee: reminder.assignee?._id || '',
     dueDate: reminder.dueDate, remindAt: reminder.remindAt || '10:00', status: reminder.status || 'pending',
+    channelId: reminder.channelId || '',
   });
+  const [manualChannel, setManualChannel] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   const set = (key) => (event) => setDraft((previous) => ({ ...previous, [key]: event.target.value }));
@@ -78,6 +86,26 @@ function ReminderEditor({ reminder, options, onClose, onSaved }) {
         <label className="field">Reminder time (IST)
           <input className="input" type="time" required max="23:45" value={draft.remindAt} onChange={set('remindAt')} /></label>
       </div>
+      <label className="field">Slack channel
+        <select className="select" value={manualChannel ? 'manual' : draft.channelId} onChange={(event) => {
+          const channelId = event.target.value;
+          setManualChannel(channelId === 'manual');
+          if (channelId !== 'manual') setDraft((previous) => ({ ...previous, channelId }));
+        }}>
+          <option value="">Default reminder channel</option>
+          {channels.map(({ id, name }) => <option key={id} value={id}>#{name}</option>)}
+          {draft.channelId && !channels.some(({ id }) => id === draft.channelId) &&
+            <option value={draft.channelId}>{draft.channelId}</option>}
+          <option value="manual">Enter a channel ID</option>
+        </select>
+      </label>
+      {manualChannel && <label className="field">Slack channel ID
+        <input className="input" required pattern="[CcGg][A-Za-z0-9]{8,31}" maxLength={32} placeholder="C012AB3CD"
+          value={draft.channelId} onChange={set('channelId')} />
+        <span className="hint">Copy the channel ID from its Slack details and invite the Workflow bot.</span>
+      </label>}
+      {channelsUnavailable && !manualChannel &&
+        <p className="small muted">Slack channels could not be loaded. You can enter a channel ID instead.</p>}
       <p className="hint">Slack posts on the due date at this time, then every day until the status is Completed. If the time has already passed today, it posts within a few minutes.</p>
       {person && !person.slack && <p className="form-note">{person.name} has no Slack member ID under People, so Slack will show the name without tagging them.</p>}
     </form>
@@ -87,6 +115,8 @@ function ReminderEditor({ reminder, options, onClose, onSaved }) {
 export default function TaskReminders() {
   const { data, error, loading, reload } = useApi(path);
   const options = useApi(`${path}/options`);
+  const channelList = useApi(data?.slackConfigured ? `${path}/channels` : null);
+  const channels = channelList.data?.channels || [];
   const toast = useToast();
   const [filter, setFilter] = useState('open');
   const [editing, setEditing] = useState(null);
@@ -135,6 +165,7 @@ export default function TaskReminders() {
               <td>{row.assignee?.name || 'Unknown'}<div className="small muted">Set by {row.createdBy?.name || 'Unknown'}</div></td>
               <td style={{ whiteSpace: 'nowrap' }}>{dateLabel.format(new Date(row.dueDate))}<div><DueBadge reminder={row} today={data.today} /></div></td>
               <td style={{ whiteSpace: 'nowrap' }}>{timeLabel.format(new Date(`2000-01-01T${row.remindAt}Z`))}
+                <div className="small muted">{channelLabel(row.channelId, channels)}</div>
                 <div className="small muted">{row.delivery ? `${deliveryLabels[row.delivery]} · ${sentLabel.format(new Date(row.deliveryAt))}` : 'Not sent yet'}</div></td>
               <td><select className="select" style={{ minWidth: 135 }} aria-label={`Status of ${row.task}`} value={row.status} disabled={busy === row._id}
                 onChange={(event) => { const status = event.target.value; act(row, 'Status updated.', () => api(`${path}/${row._id}/status`, { method: 'PATCH', body: { status } })); }}>
@@ -151,7 +182,7 @@ export default function TaskReminders() {
           </table></div>}
       </div>}
     </div>
-    {editing && <ReminderEditor reminder={editing} options={options} onClose={() => setEditing(null)} onSaved={() => {
+    {editing && <ReminderEditor reminder={editing} options={options} channels={channels} channelsUnavailable={!!(channelList.error || channelList.data?.unavailable)} onClose={() => setEditing(null)} onSaved={() => {
       setEditing(null);
       reload();
       toast('Reminder saved.');

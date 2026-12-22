@@ -18,12 +18,12 @@ async function claim(filters, date, now) {
   return claimed;
 }
 
-async function deliver(rows, date) {
+async function deliverChannel(rows, date, destination) {
   const previous = new Map(rows.map((row) => [String(row._id), row.lastRunOn ?? null]));
   let failure = null;
   for (const { text, ids } of reminderMessages(rows, date)) {
     try {
-      await postSlack(text, { channel: channel(), userError: true });
+      await postSlack(text, { channel: destination, userError: true });
       await TaskReminder.updateMany({ _id: { $in: ids } }, { $set: { delivery: 'sent' } });
     } catch (error) {
       failure = error;
@@ -33,6 +33,21 @@ async function deliver(rows, date) {
         for (const id of ids) await TaskReminder.updateOne({ _id: id }, { $set: { delivery: 'failed', lastRunOn: previous.get(String(id)) } });
       } else await TaskReminder.updateMany({ _id: { $in: ids } }, { $set: { delivery: 'uncertain' } });
     }
+  }
+  return failure;
+}
+
+async function deliver(rows, date) {
+  const groups = new Map();
+  for (const row of rows) {
+    const destination = row.channelId || channel();
+    if (!groups.has(destination)) groups.set(destination, []);
+    groups.get(destination).push(row);
+  }
+  let failure;
+  for (const [destination, group] of groups) {
+    const error = await deliverChannel(group, date, destination);
+    failure ||= error;
   }
   return failure;
 }

@@ -30,7 +30,7 @@ test('reminder input is validated', () => {
 });
 
 test('task reminders: access, due and overdue schedule, completion and Slack retry', async () => {
-  const db = process.env.TEST_MONGODB_URI ? null : await MongoMemoryServer.create();
+  const db = process.env.TEST_MONGODB_URI ? null : await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
   const realFetch = globalThis.fetch;
   const env = { DAILY_WORK_SLACK_TOKEN: 'xoxb-test', DAILY_WORK_SLACK_CHANNEL: 'CDAILY', TASK_REMINDER_SLACK_CHANNEL: 'CREMIND' };
   const savedEnv = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
@@ -43,6 +43,13 @@ test('task reminders: access, due and overdue schedule, completion and Slack ret
     await mongoose.connection.dropDatabase();
     globalThis.fetch = async (url, options) => {
       if (!String(url).startsWith('https://slack.com/')) return realFetch(url, options);
+      if (String(url).startsWith('https://slack.com/api/users.conversations?')) {
+        const types = new URL(url).searchParams.get('types');
+        return Response.json({ ok: true, channels: [
+          { id: 'C012AB3CD', name: 'team-work' },
+          ...(types.includes('private_channel') ? [{ id: 'G012AB3CD', name: 'manager-work' }] : []),
+        ] });
+      }
       if (slack === 'refuse') return Response.json({ ok: false, error: 'not_in_channel' });
       if (slack === 'timeout') throw new Error('timeout');
       posts.push(JSON.parse(options.body));
@@ -69,7 +76,12 @@ test('task reminders: access, due and overdue schedule, completion and Slack ret
 
     await request(palak, '', 'GET', undefined, 403);
     await request(hr, '', 'POST', draft('No', '2026-12-22'), 403);
-    const a = await request(manager, '', 'POST', draft('Task A', '2026-12-22'), 201);
+    await request(palak, '/channels', 'GET', undefined, 403);
+    assert.deepEqual((await request(manager, '/channels')).channels, [{ id: 'C012AB3CD', name: 'team-work' }]);
+    assert.equal((await request(owner, '/channels')).channels.length, 2);
+    await request(manager, '', 'POST', draft('Invalid channel', '2026-12-22', { channelId: 'D012AB3CD' }), 400);
+    const a = await request(manager, '', 'POST', draft('Task A', '2026-12-22', { channelId: 'C012AB3CD' }), 201);
+    assert.equal(a.channelId, 'C012AB3CD');
     await request(manager, '', 'POST', draft('Task B', '2026-12-23', { remindAt: '15:30' }), 201);
     const c = await request(manager, '', 'POST', draft('Task C', '2026-12-20'), 201);
     await request(manager, '', 'POST', draft('Task D', '2026-12-19', { status: 'completed' }), 201);
@@ -83,10 +95,13 @@ test('task reminders: access, due and overdue schedule, completion and Slack ret
 
     assert.equal(await runTaskReminders(at('2026-12-22', '09:59')), 0);
     assert.equal(await runTaskReminders(at('2026-12-22', '10:00')), 2);
-    assert.equal(posts.length, 1);
-    assert.equal(posts[0].channel, 'CREMIND');
-    assert.match(posts[0].text, /\*Overdue\*[\s\S]*Task C[\s\S]*\*Due Today\*[\s\S]*Client: Bluntd\nTask: \*Task A\*\nAssigned to: <@U123PALAK>\nDue date: 22 December 2026\nStatus: Pending/);
-    assert.doesNotMatch(posts[0].text, /Task B|Task D/);
+    assert.equal(posts.length, 2);
+    const defaultPost = posts.find(({ channel }) => channel === 'CREMIND');
+    const selectedPost = posts.find(({ channel }) => channel === 'C012AB3CD');
+    assert.match(defaultPost.text, /\*Overdue\*[\s\S]*Task C/);
+    assert.doesNotMatch(defaultPost.text, /Task A/);
+    assert.match(selectedPost.text, /\*Due Today\*[\s\S]*Client: Bluntd\nTask: \*Task A\*\nAssigned to: <@U123PALAK>\nDue date: 22 December 2026\nStatus: Pending/);
+    assert.doesNotMatch(selectedPost.text, /Task B|Task C|Task D/);
     assert.equal(await runTaskReminders(at('2026-12-22', '10:05')), 0);
 
     await request(manager, `/${c._id}/status`, 'PATCH', { status: 'completed' });
@@ -96,6 +111,7 @@ test('task reminders: access, due and overdue schedule, completion and Slack ret
     slack = 'ok';
     assert.equal(await runTaskReminders(at('2026-12-23', '10:05')), 1);
     assert.match(posts.at(-1).text, /Task A[\s\S]*1 day overdue/);
+    assert.equal(posts.at(-1).channel, 'C012AB3CD');
     assert.equal(await runTaskReminders(at('2026-12-23', '15:30')), 1);
     assert.match(posts.at(-1).text, /\*Due Today\*[\s\S]*Task B/);
 
@@ -109,6 +125,13 @@ test('task reminders: access, due and overdue schedule, completion and Slack ret
 
     await request(manager, `/${a._id}/send`, 'POST');
     assert.match(posts.at(-1).text, /Task A/);
+    assert.equal(posts.at(-1).channel, 'C012AB3CD');
+    await request(manager, `/${a._id}`, 'PUT', draft('Task A', '2026-12-22', { channelId: 'G012AB3CD' }));
+    await request(manager, `/${a._id}/send`, 'POST');
+    assert.equal(posts.at(-1).channel, 'G012AB3CD');
+    await request(manager, `/${a._id}`, 'PUT', draft('Task A', '2026-12-22', { channelId: '' }));
+    await request(manager, `/${a._id}/send`, 'POST');
+    assert.equal(posts.at(-1).channel, 'CREMIND');
     await request(manager, `/${c._id}/send`, 'POST', undefined, 409);
     await TaskReminder.updateOne({ _id: a._id }, { $set: { lastRunOn: '2026-12-25' } });
     await request(manager, `/${a._id}`, 'PUT', { ...draft('Task A2', '2026-12-22'), remindAt: '10:00' });
