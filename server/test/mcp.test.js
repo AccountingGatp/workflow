@@ -151,6 +151,15 @@ test('Workflow MCP negotiates scoped OAuth connections and enforces task permiss
     assert.equal(leave.structuredContent.items[0].memberName, employee.name);
     assert.equal(leave.structuredContent.items[0].through, '2026-11-24');
     const draft = { title: 'MCP task', client: String(fixture._id), project: String(project._id), dueDate: '2026-11-23' };
+    const reminderDraft = {
+      client: fixture.name, task: 'Check bank statement', assignee: String(employee._id),
+      dueDate: '2026-12-22', remindAt: '10:00', channelId: 'C012AB3CD', channelName: 'bank-work',
+    };
+    const reminderTool = (client, name, args = {}) => client.callTool({ name, arguments: args });
+    assert.ok((await reminderTool(readClient, 'create_task_reminder', reminderDraft)).isError);
+    const options = await reminderTool(readClient, 'list_task_reminder_options');
+    assert.equal(options.structuredContent.people.find(({ name }) => name === employee.name)._id, String(employee._id));
+
     const writeDenied = await readClient.callTool({ name: 'create_task', arguments: draft });
     assert.equal(writeDenied.isError, true);
     assert.ok((await readClient.callTool({ name: 'create_project', arguments: { name: 'Blocked project' } })).isError);
@@ -193,6 +202,58 @@ test('Workflow MCP negotiates scoped OAuth connections and enforces task permiss
     assert.equal((await postToken({ grant_type: 'refresh_token', refresh_token: leadGrant.refresh_token })).status, 400);
     const write = await approve(owner, 'write');
     const writer = await connect(write.access_token);
+    const newReminder = await reminderTool(writer, 'create_task_reminder', reminderDraft);
+    assert.ok(!newReminder.isError, JSON.stringify(newReminder));
+    const reminderId = newReminder.structuredContent.reminder._id;
+    const managerGrant = await approve(manager, 'write');
+    const reminderManager = await connect(managerGrant.access_token);
+    assert.equal((await reminderTool(reminderManager, 'list_task_reminders')).structuredContent.total, 0);
+    assert.ok((await reminderTool(reminderManager, 'get_task_reminder', { reminderId })).isError);
+    assert.ok((await reminderTool(reminderManager, 'update_task_reminder', { reminderId, task: 'Blocked' })).isError);
+    await reminderManager.close();
+    const editedReminder = await reminderTool(writer, 'update_task_reminder', { reminderId, channelName: 'Bank Updates', remindAt: '11:30' });
+    assert.equal(editedReminder.structuredContent.reminder.channelId, reminderDraft.channelId);
+    assert.equal(editedReminder.structuredContent.reminder.channelName, 'Bank Updates');
+    assert.equal(editedReminder.structuredContent.reminder.dueDate, reminderDraft.dueDate);
+    assert.equal(editedReminder.structuredContent.reminder.remindAt, '11:30');
+    assert.ok((await reminderTool(writer, 'set_task_reminder_status', { reminderId, status: 'in_progress' })).isError);
+    const completedReminder = await reminderTool(writer, 'set_task_reminder_status', { reminderId, status: 'completed' });
+    assert.equal(completedReminder.structuredContent.reminder.status, 'completed');
+    const completedList = await reminderTool(writer, 'list_task_reminders', { status: 'completed' });
+    assert.deepEqual(completedList.structuredContent.reminders.map(({ _id }) => _id), [reminderId]);
+    assert.equal((await reminderTool(writer, 'set_task_reminder_status', { reminderId, status: 'pending' })).structuredContent.reminder.status, 'pending');
+    assert.ok((await reminderTool(writer, 'delete_task_reminder', { reminderId })).isError);
+
+    const realFetch = globalThis.fetch;
+    const originalToken = process.env.DAILY_WORK_SLACK_TOKEN;
+    const originalChannel = process.env.TASK_REMINDER_SLACK_CHANNEL;
+    const slackPosts = [];
+    process.env.DAILY_WORK_SLACK_TOKEN = 'mock-token';
+    process.env.TASK_REMINDER_SLACK_CHANNEL = 'C012AB3CE';
+    globalThis.fetch = (url, init) => {
+      if (String(url).startsWith('https://slack.com/api/users.conversations?')) {
+        return Promise.resolve(Response.json({ ok: true, channels: [{ id: 'C012AB3CD', name: 'bank-work' }] }));
+      }
+      if (String(url) !== 'https://slack.com/api/chat.postMessage') return realFetch(url, init);
+      slackPosts.push(JSON.parse(init.body));
+      return Promise.resolve(Response.json({ ok: true, ts: '1.1' }));
+    };
+    try {
+      const channels = await reminderTool(writer, 'list_task_reminder_channels');
+      assert.deepEqual(channels.structuredContent.channels, [{ id: 'C012AB3CD', name: 'bank-work' }]);
+      const sent = await reminderTool(writer, 'send_task_reminder_now', { reminderId });
+      assert.equal(sent.structuredContent.ok, true);
+      assert.equal(slackPosts.length, 1);
+      assert.equal(slackPosts[0].channel, reminderDraft.channelId);
+      assert.match(slackPosts[0].text, /Check bank statement/);
+    } finally {
+      globalThis.fetch = realFetch;
+      if (originalToken === undefined) delete process.env.DAILY_WORK_SLACK_TOKEN;
+      else process.env.DAILY_WORK_SLACK_TOKEN = originalToken;
+      if (originalChannel === undefined) delete process.env.TASK_REMINDER_SLACK_CHANNEL;
+      else process.env.TASK_REMINDER_SLACK_CHANNEL = originalChannel;
+    }
+
     const projectResult = await writer.callTool({ name: 'create_project', arguments: { name: 'Payroll fixture' } });
     assert.ok(!projectResult.isError, JSON.stringify(projectResult));
     const { _id: payrollProject, client: payrollClient } = projectResult.structuredContent.project;
@@ -285,6 +346,9 @@ test('Workflow MCP negotiates scoped OAuth connections and enforces task permiss
     const destructive = await approve(owner, 'read', 200, true);
     assert.equal(destructive.scope, 'workflow:read workflow:delete');
     const deleter = await connect(destructive.access_token);
+    const removedReminder = await reminderTool(deleter, 'delete_task_reminder', { reminderId });
+    assert.equal(removedReminder.structuredContent.ok, true);
+    assert.ok((await reminderTool(deleter, 'get_task_reminder', { reminderId })).isError);
     await Submission.updateOne({ _id: previous._id }, { $set: { delivery: 'sending' } });
     assert.equal((await remove(deleter, reviewed.confirmationToken)).isError, true);
     const sending = (await preview(deleter)).structuredContent;
