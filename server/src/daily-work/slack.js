@@ -2,6 +2,34 @@ import { HttpError } from '../middleware/auth.js';
 import { slackUserIdPattern, User } from '../models/index.js';
 import { loadEntryAutomation, entryAutomationCode } from '../services/task-automation.js';
 
+export const slackChannelIdPattern = /^[CG][A-Z0-9]{8,31}$/;
+
+export async function listSlackChannels({ includePrivate = false } = {}) {
+  const token = process.env.DAILY_WORK_SLACK_TOKEN;
+  if (!token) return { channels: [] };
+  const channels = new Map();
+  const signal = AbortSignal.timeout(8500);
+  const query = new URLSearchParams({ types: includePrivate ? 'public_channel,private_channel' : 'public_channel', exclude_archived: 'true', limit: '200' });
+  while (true) {
+    const response = await fetch(`https://slack.com/api/users.conversations?${query}`, {
+      headers: { authorization: `Bearer ${token}` }, signal,
+    }).catch(() => null);
+    const data = await response?.json().catch(() => null);
+    if (!response?.ok || !data?.ok || !Array.isArray(data.channels)) {
+      return { channels: [...channels.values()], unavailable: true };
+    }
+    for (const { id, name, is_archived, is_im, is_mpim } of data.channels) {
+      if (typeof id === 'string' && slackChannelIdPattern.test(id) && typeof name === 'string' && !is_archived && !is_im && !is_mpim) {
+        channels.set(id, { id, name });
+      }
+    }
+    const cursor = data.response_metadata?.next_cursor;
+    if (!cursor || cursor === query.get('cursor')) break;
+    query.set('cursor', cursor);
+  }
+  return { channels: [...channels.values()].sort((a, b) => a.name.localeCompare(b.name)) };
+}
+
 export const slackConfigured = () => !!(process.env.DAILY_WORK_SLACK_TOKEN && process.env.DAILY_WORK_SLACK_CHANNEL);
 export const slackConfirmed = ({ delivery, slackTs }) => delivery === 'sent' && Boolean(slackTs);
 export function firstSlackDelivery({ firstSlackSentAt, slackTs }) {

@@ -1,7 +1,7 @@
 import { HttpError } from '../middleware/auth.js';
 import { dateValue } from '../daily-work/dates.js';
 import { validTime } from '../daily-work/settings.js';
-import { slackPerson } from '../daily-work/slack.js';
+import { slackChannelIdPattern, slackPerson } from '../daily-work/slack.js';
 import { reminderStatuses } from './model.js';
 
 const statusLabel = { pending: 'Pending', in_progress: 'In progress', completed: 'Completed' };
@@ -18,7 +18,12 @@ export function parseReminder(body) {
   const value = body || {};
   if (!validTime(value.remindAt) || value.remindAt > latestTime) throw new HttpError(400, 'Enter a reminder time up to 11:45 PM');
   if (typeof value.assignee !== 'string' || !/^[a-f\d]{24}$/i.test(value.assignee)) throw new HttpError(400, 'Choose the responsible person');
+  const channelId = typeof value.channelId === 'string' ? value.channelId.trim().toUpperCase() : value.channelId;
+  if (channelId != null && channelId !== '' && (typeof channelId !== 'string' || !slackChannelIdPattern.test(channelId))) {
+    throw new HttpError(400, 'Enter a valid Slack channel ID');
+  }
   return {
+    ...(value.channelId !== undefined && { channelId: channelId || null }),
     client: text(value.client, 'a client or project'),
     task: text(value.task, 'a task'),
     assignee: value.assignee,
