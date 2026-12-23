@@ -211,11 +211,11 @@ test('Workflow MCP negotiates scoped OAuth connections and enforces task permiss
     assert.ok((await reminderTool(reminderManager, 'get_task_reminder', { reminderId })).isError);
     assert.ok((await reminderTool(reminderManager, 'update_task_reminder', { reminderId, task: 'Blocked' })).isError);
     await reminderManager.close();
-    const editedReminder = await reminderTool(writer, 'update_task_reminder', { reminderId, channelName: 'Bank Updates', remindAt: '11:30' });
+    const editedReminder = await reminderTool(writer, 'update_task_reminder', { reminderId, channelName: 'Bank Updates' });
     assert.equal(editedReminder.structuredContent.reminder.channelId, reminderDraft.channelId);
     assert.equal(editedReminder.structuredContent.reminder.channelName, 'Bank Updates');
     assert.equal(editedReminder.structuredContent.reminder.dueDate, reminderDraft.dueDate);
-    assert.equal(editedReminder.structuredContent.reminder.remindAt, '11:30');
+    assert.equal(editedReminder.structuredContent.slackNotification, undefined);
     assert.ok((await reminderTool(writer, 'set_task_reminder_status', { reminderId, status: 'in_progress' })).isError);
     const completedReminder = await reminderTool(writer, 'set_task_reminder_status', { reminderId, status: 'completed' });
     assert.equal(completedReminder.structuredContent.reminder.status, 'completed');
@@ -241,6 +241,11 @@ test('Workflow MCP negotiates scoped OAuth connections and enforces task permiss
     try {
       const channels = await reminderTool(writer, 'list_task_reminder_channels');
       assert.deepEqual(channels.structuredContent.channels, [{ id: 'C012AB3CD', name: 'bank-work' }]);
+      const update = await reminderTool(writer, 'update_task_reminder', { reminderId, remindAt: '11:30' });
+      assert.equal(update.structuredContent.slackNotification, 'sent');
+      assert.equal(slackPosts[0].channel, reminderDraft.channelId);
+      assert.match(slackPosts[0].text, /Reminder time: 10:00 → 11:30 IST/);
+      slackPosts.length = 0;
       const sent = await reminderTool(writer, 'send_task_reminder_now', { reminderId });
       assert.equal(sent.structuredContent.ok, true);
       assert.equal(slackPosts.length, 1);

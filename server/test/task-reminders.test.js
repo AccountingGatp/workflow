@@ -149,6 +149,24 @@ test('task reminders: access, due and overdue schedule, completion and Slack ret
     await TaskReminder.updateOne({ _id: a._id }, { $set: { lastRunOn: '2026-12-25' } });
     await request(manager, `/${a._id}`, 'PUT', { ...draft('Task A2', '2026-12-22'), remindAt: '10:00' });
     assert.equal((await TaskReminder.findById(a._id)).lastRunOn, '2026-12-25');
+    const beforeEdit = posts.length;
+    const update = draft('Task A2', '2026-12-26', {
+      remindAt: '11:30', assignee: String(other._id), channelId: 'G012AB3CD',
+    });
+    const changed = await request(manager, `/${a._id}`, 'PUT', update);
+    assert.equal(changed.slackNotification, 'sent');
+    assert.equal(posts.length, beforeEdit + 1);
+    assert.equal(posts.at(-1).channel, 'G012AB3CD');
+    assert.match(posts.at(-1).text, /Due date: 22 December 2026 → 26 December 2026/);
+    assert.match(posts.at(-1).text, /Reminder time: 10:00 → 11:30 IST/);
+    assert.match(posts.at(-1).text, /Assigned to: Palak → Other/);
+    assert.equal((await request(manager, `/${a._id}`, 'PUT', update)).slackNotification, undefined);
+    assert.equal(posts.length, beforeEdit + 1);
+
+    slack = 'refuse';
+    const refused = await request(manager, `/${a._id}`, 'PUT', { ...update, remindAt: '12:00' });
+    assert.equal(refused.slackNotification, 'failed');
+    assert.equal((await TaskReminder.findById(a._id)).remindAt, '12:00');
     await request(manager, `/${a._id}`, 'DELETE');
     assert.equal((await request(manager)).reminders.length, 3);
     const cron = await realFetch(base.replace('/task-reminders', '/cron/task-reminders'));

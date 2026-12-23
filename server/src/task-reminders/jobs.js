@@ -4,7 +4,8 @@ import { TaskReminder } from './model.js';
 import { dueFilter, reminderMessages } from './rules.js';
 
 const channel = () => process.env.TASK_REMINDER_SLACK_CHANNEL || process.env.DAILY_WORK_SLACK_CHANNEL;
-export const remindersConfigured = () => !!(process.env.DAILY_WORK_SLACK_TOKEN && channel());
+export const reminderDestination = (reminder) => reminder.channelId || channel();
+export const remindersConfigured = (destination = channel()) => !!(process.env.DAILY_WORK_SLACK_TOKEN && destination);
 
 /** Marks each reminder before posting, so two overlapping runs cannot both send it. */
 async function claim(filters, date, now) {
@@ -40,7 +41,7 @@ async function deliverChannel(rows, date, destination) {
 async function deliver(rows, date) {
   const groups = new Map();
   for (const row of rows) {
-    const destination = row.channelId || channel();
+    const destination = reminderDestination(row);
     if (!groups.has(destination)) groups.set(destination, []);
     groups.get(destination).push(row);
   }
