@@ -488,8 +488,9 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
 
     const reportDate = '2026-11-06';
     const nextDate = '2026-11-07';
-    const [earlyMissing, lateMissing, onLeave] = await Promise.all([
+    const [earlyMissing, lateMissing, onLeave, hrMissing] = await Promise.all([
       person('Morning member', 'employee'), person('Late member', 'employee'), person('On leave', 'employee'),
+      person('HR morning member', 'hr'),
     ]);
     const configure = (member, slackUserId, shiftStart, reminderAt, expected = 200) =>
       request(owner, `/users/${member._id}`, 'PATCH', {
@@ -499,6 +500,7 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
     assert.deepEqual(savedSettings.dailyReport, { enabled: true, shiftStart: '15:00', reminderAt: '15:45' });
     await configure(lateMissing, 'U123LATE', '15:00', '10:00', 400);
     await configure(earlyMissing, 'U123EARLY', '09:00', '10:00');
+    await configure(hrMissing, 'U123HR', '09:00', '10:00');
     await configure(onLeave, 'U123LEAVE', '09:00', '10:00');
     await setCurrentLeave((await dailyModels()).Leave, String(onLeave._id), shiftDate(reportDate, -1), true);
     const settings = await request(owner, '/users?dailyReport=1');
@@ -545,7 +547,8 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
     assert.doesNotMatch(calls.at(-1).text, /U123OWNER|U123MANAGER/);
     assert.match(calls.at(-1).text, /U123EARLY/);
     assert.doesNotMatch(calls.at(-1).text, /U123TEST/);
-    assert.match(calls.at(-1).text, /Submitted: 1\/2/);
+    assert.match(calls.at(-1).text, /<@U123HR>/);
+    assert.match(calls.at(-1).text, /Submitted: 1\/3/);
     assert.doesNotMatch(calls.at(-1).text, /U123LATE|U123LEAVE/);
     await runDailyWorkJobs(at(reportDate, '15:30'));
     assert.equal(calls.length, callsBeforeSchedule + 3);
@@ -592,6 +595,7 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
       entries: [{ ...baseRow, title: 'Submitted on time', status: 'complete' }],
     })));
     await setCurrentLeave(reportModels.Leave, String(lateMissing._id), completedDate, true);
+    await setCurrentLeave(reportModels.Leave, String(hrMissing._id), completedDate, true);
     const allSubmitted = '<!channel> :confetti_ball: *Excellent!* All employees have submitted their work details.';
     await runDailyWorkJobs(at(completedDate, '10:00'));
     assert.equal(calls.at(-1).text, allSubmitted);
