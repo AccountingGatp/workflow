@@ -46,14 +46,16 @@ function ReminderEditor({ reminder, options, channels, channelsUnavailable, onCl
   const people = options.data?.people || [];
   const former = reminder.assignee && options.data && !people.some(({ _id }) => _id === reminder.assignee._id);
   const person = people.find(({ _id }) => _id === draft.assignee);
+  const willNotify = reminder._id && (draft.dueDate !== reminder.dueDate ||
+    draft.remindAt !== reminder.remindAt || draft.assignee !== (reminder.assignee?._id || ''));
 
   async function save(event) {
     event.preventDefault();
     setSaving(true);
     setError(null);
     try {
-      await api(reminder._id ? `${path}/${reminder._id}` : path, { method: reminder._id ? 'PUT' : 'POST', body: draft });
-      onSaved();
+      const result = await api(reminder._id ? `${path}/${reminder._id}` : path, { method: reminder._id ? 'PUT' : 'POST', body: draft });
+      onSaved(result.slackNotification);
     } catch (error) {
       setError(error);
       setSaving(false);
@@ -62,7 +64,7 @@ function ReminderEditor({ reminder, options, channels, channelsUnavailable, onCl
 
   return <Modal wide title={reminder._id ? 'Edit task reminder' : 'Add task reminder'} onClose={close} footer={<>
     <button type="button" className="btn btn-ghost" disabled={saving} onClick={close}>Cancel</button>
-    <button type="submit" className="btn btn-primary" form="task-reminder-editor" disabled={saving || !options.data}>{saving ? 'Saving…' : 'Save reminder'}</button>
+    <button type="submit" className="btn btn-primary" form="task-reminder-editor" disabled={saving || !options.data}>{saving ? 'Saving…' : willNotify ? 'Save and notify Slack' : 'Save reminder'}</button>
   </>}>
     <form id="task-reminder-editor" className="stack" onSubmit={save}>
       <ErrorBox error={error || options.error} />
@@ -236,10 +238,16 @@ export default function TaskReminders() {
           </table></div>}
       </div>}
     </div>
-    {editing && <ReminderEditor reminder={editing} options={options} channels={channels} channelsUnavailable={!!(channelList.error || channelList.data?.unavailable)} onClose={() => setEditing(null)} onSaved={() => {
+    {editing && <ReminderEditor reminder={editing} options={options} channels={channels} channelsUnavailable={!!(channelList.error || channelList.data?.unavailable)} onClose={() => setEditing(null)} onSaved={(notification) => {
       setEditing(null);
       reload();
-      toast('Reminder saved.');
+      const notices = {
+        sent: 'Reminder saved and Slack notified.',
+        failed: 'Reminder saved. Slack refused the update.',
+        uncertain: 'Reminder saved. Slack delivery could not be confirmed.',
+        unconfigured: 'Reminder saved. Slack is not configured for this channel.',
+      };
+      toast(notices[notification] || 'Reminder saved.');
     }} />}
     {deleting && <Modal title="Delete task reminder?" onClose={closeDelete} footer={<>
       <button type="button" className="btn" autoFocus disabled={!!busy} onClick={closeDelete}>Cancel</button>

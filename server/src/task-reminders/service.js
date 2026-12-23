@@ -1,11 +1,11 @@
 import { HttpError } from '../middleware/auth.js';
 import { Client, User } from '../models/index.js';
 import { clock } from '../daily-work/dates.js';
-import { listSlackChannels } from '../daily-work/slack.js';
+import { listSlackChannels, postSlack } from '../daily-work/slack.js';
 import { isSuper, visibleClientIds } from '../services/access.js';
-import { remindersConfigured, sendReminderNow } from './jobs.js';
+import { reminderDestination, remindersConfigured, sendReminderNow } from './jobs.js';
 import { TaskReminder } from './model.js';
-import { parseReminder, parseStatus } from './rules.js';
+import { parseReminder, parseStatus, reminderEditText } from './rules.js';
 
 export const reminderRoles = ['super_admin', 'manager', 'admin'];
 const people = [{ path: 'assignee', select: 'name' }, { path: 'createdBy', select: 'name' }];
@@ -78,13 +78,30 @@ export async function updateReminder(user, id, body, { partial = false } = {}) {
     ...body,
   } : body);
   if ('channelId' in values && values.channelId !== reminder.channelId && !('channelName' in values)) values.channelName = null;
-  if (String(reminder.assignee) !== values.assignee) await checkAssignee(values.assignee);
-  const moved = reminder.dueDate !== values.dueDate || reminder.remindAt !== values.remindAt;
+  const before = { dueDate: reminder.dueDate, remindAt: reminder.remindAt, assigneeId: String(reminder.assignee) };
+  const reassigned = before.assigneeId !== values.assignee;
+  if (reassigned) await checkAssignee(values.assignee);
+  const moved = before.dueDate !== values.dueDate || before.remindAt !== values.remindAt;
   // Moving a reminder to later today lets it send again at the new time.
   if (moved && values.remindAt > clock().time) values.lastRunOn = null;
   reminder.set(values);
   await reminder.save();
-  return reminder.populate(people);
+  await reminder.populate(people);
+  if (!moved && !reassigned) return { reminder };
+
+  const channel = reminderDestination(reminder);
+  if (!remindersConfigured(channel)) return { reminder, slackNotification: 'unconfigured' };
+  try {
+    if (reassigned) {
+      const previousAssignee = await User.findById(before.assigneeId).select('name').lean();
+      before.assigneeName = previousAssignee?.name;
+    }
+    await postSlack(reminderEditText(before, reminder, user.name), { channel, userError: true });
+    return { reminder, slackNotification: 'sent' };
+  } catch (error) {
+    console.error('Task reminder edit notification:', error.message);
+    return { reminder, slackNotification: error.definite ? 'failed' : 'uncertain' };
+  }
 }
 
 export async function setReminderStatus(user, id, status) {

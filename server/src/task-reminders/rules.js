@@ -48,6 +48,19 @@ export const dueFilter = (date, time) => ({
 const escape = (value) => String(value).replace(/\s+/g, ' ').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 const longDate = new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' });
 
+export function reminderEditText(before, after, editor) {
+  const formatDate = (date) => longDate.format(new Date(date));
+  return [
+    ':pencil2: *Task Reminder Updated*',
+    `${escape(after.client)} - *${escape(after.task)}*`,
+    ...(before.dueDate !== after.dueDate ? [`Due date: ${formatDate(before.dueDate)} → ${formatDate(after.dueDate)}`] : []),
+    ...(before.remindAt !== after.remindAt ? [`Reminder time: ${before.remindAt} → ${after.remindAt} IST`] : []),
+    ...(before.assigneeId !== String(after.assignee?._id)
+      ? [`Assigned to: ${escape(before.assigneeName || 'Unknown')} → ${escape(after.assignee?.name || 'Unknown')}`] : []),
+    `Updated by ${escape(editor)}`,
+  ].join('\n');
+}
+
 function reminderText(row, date) {
   const late = Math.round((Date.parse(date) - Date.parse(row.dueDate)) / 86400000);
   return [

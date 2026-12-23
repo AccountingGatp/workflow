@@ -70,10 +70,10 @@ const tools = [
     run: async (user, body) => ({ reminder: await createReminder(user, body) }),
   },
   {
-    name: 'update_task_reminder', title: 'Edit a task reminder', write: true,
-    description: 'Edit one reminder by exact ID. Supply only the fields to change. Set channelId to null to restore the default Slack destination. Times use 24-hour IST.',
+    name: 'update_task_reminder', title: 'Edit a task reminder', write: true, openWorld: true,
+    description: 'Edit one reminder by exact ID. Supply only the fields to change. Set channelId to null to restore the default Slack destination. Changes to the due date, reminder time or assignee post an update to the saved Slack channel when the edit is saved. Times use 24-hour IST.',
     inputSchema: { reminderId: id, ...z.object(reminderFields).partial().shape },
-    run: async (user, { reminderId, ...body }) => ({ reminder: await updateReminder(user, reminderId, body, { partial: true }) }),
+    run: (user, { reminderId, ...body }) => updateReminder(user, reminderId, body, { partial: true }),
   },
   {
     name: 'set_task_reminder_status', title: 'Change a task reminder status', write: true,
