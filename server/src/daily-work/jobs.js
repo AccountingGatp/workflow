@@ -18,25 +18,22 @@ const deadlines = { morning: '10:00', afternoon: '15:30' };
 const shiftLabel = { morning: '10:00 AM', afternoon: '3:30 PM' };
 const reportRole = ({ role }) => role === 'employee' || role === 'admin';
 
-async function reportingRoster(models, scope) {
-  return (await roster(scope, models)).filter(reportRole);
-}
-
-async function attendance(models, from, to = from, scope = { members: null }) {
+async function attendance(models, from, to = from, scope = { members: null }, roleFilter = reportRole) {
   const range = { $gte: from, $lte: to };
   const [members, entries, leave] = await Promise.all([
-    reportingRoster(models, scope),
+    roster(scope, models),
     models.Submission.find({ date: range, 'entries.0': { $exists: true } }).lean(),
     leaveDates(models.Leave, from, to),
   ]);
-  return { members, entries, leave };
+  return { members: members.filter(roleFilter), entries, leave };
 }
 
 const eligible = (member, date, leave, enrolledOnly = true) =>
   (!enrolledOnly || member.enrolled) && (!member.reportFrom || member.reportFrom <= date) && !leave.has(`${member.id}:${date}`);
 
 export async function missingSubmissions(models, date, { at = '23:59', shift, scope, enrolledOnly = true } = {}) {
-  const { members, entries, leave } = await attendance(models, date, date, scope);
+  const roleFilter = (member) => reportRole(member) || (shift === 'morning' && member.role === 'hr');
+  const { members, entries, leave } = await attendance(models, date, date, scope, roleFilter);
   const expected = members.filter((member) => eligible(member, date, leave, enrolledOnly) &&
     (!shift || member.shift === shift) && member.shiftStart <= at);
   // Later edits can need a Slack update without undoing the original submission.
