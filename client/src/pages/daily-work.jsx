@@ -97,12 +97,13 @@ const entryPayload = ({ _id, projectId, title, description, note, hours, status,
 function newPlanRow(plan, data) {
   return { key: `plan-${plan._id}`, planId: plan._id, assignedByName: plan.assignedByName, plannedHours: plan.hours, carriedForward: plan.carriedForward, dueDate: plan.date,
     projectId: plan.projectId, projectName: plan.projectName, workItemId: plan.workItemId, title: plan.title, description: plan.description || '',
-    status: 'incomplete', priority: plan.priority || 'normal',
+    status: 'incomplete', priority: plan.priority || 'normal', collapsed: plan.hours != null,
     hours: plan.hours == null ? '' : plan.hours };
 }
+const assignedFirst = rows => [...rows.filter(row => row.planId), ...rows.filter(row => !row.planId)];
 function initialRows(data) {
   const saved = (data.submission?.entries || []).map(entry => savedRow(entry));
-  return [...saved, ...(data.plans || []).filter(p => !saved.some(row => row.planId === p._id)).map(p => newPlanRow(p, data))];
+  return assignedFirst([...saved, ...(data.plans || []).filter(p => !saved.some(row => row.planId === p._id)).map(p => newPlanRow(p, data))]);
 }
 
 function DailyTaskCard({ entry, onOpen, children }) {
@@ -144,8 +145,8 @@ function EntryEditor({ date, data }) {
   }, [rows]);
   const limit = data.entryLimit || 40;
   const atLimit = rows.length >= limit;
-  const pendingCount = rows.filter((row) => !row.collapsed).length;
-  const remindToSend = data.slackEnabled && rows.length > 0 && (pendingCount > 0 || submission?.awaitingSlack);
+  const pendingCount = rows.filter((row) => !row.collapsed || (row.planId && !row._id)).length;
+  const remindToSend = data.slackEnabled && rows.length > 0 && (pendingCount > 0 || rows.some(row=>!row._id) || submission?.awaitingSlack);
   const originalById = new Map(submission?.entries.map((entry) => [entry._id, entry]));
   const selected = data.projects.find((item) => item._id === project);
   const update = (key, patch) => setRows((old) => old.map((row) => row.key === key ? { ...row, ...patch } : row));
@@ -245,7 +246,7 @@ function EntryEditor({ date, data }) {
         setPlans(day.plans || []);
         if (!inFlight.current) setRows(old => {
           const newPlans = (day.plans || []).filter(p => !old.some(row => row.planId === p._id));
-          return [...old.filter(r => !r.planId || r._id || (day.plans || []).some(p => p._id === r.planId)).map(r => { const p = !r._id && (day.plans || []).find(p=>p._id===r.planId); return p ? {...r,...newPlanRow(p,day),note:r.note,hours:p.hours==null?r.hours:p.hours} : r; }), ...newPlans.map(p => newPlanRow(p, day))];
+          return assignedFirst([...old.filter(r => !r.planId || r._id || (day.plans || []).some(p => p._id === r.planId)).map(r => { const p = !r._id && (day.plans || []).find(p=>p._id===r.planId); return p ? {...r,...newPlanRow(p,day),collapsed:r.collapsed,note:r.note,hours:p.hours==null?r.hours:p.hours} : r; }), ...newPlans.map(p => newPlanRow(p, day))]);
         });
       }
     } catch { /* Keep the current balance visible if the connection drops. */ }
@@ -328,7 +329,7 @@ function EntryEditor({ date, data }) {
     for (const form of forms) {
       if (!form.reportValidity()) return;
     }
-    void saveRows(rows.filter((row) => !row.collapsed), { all: true });
+    void saveRows(rows.filter((row) => !row.collapsed || (row.planId && !row._id)), { all: true });
   }
 
   async function sendToSlack() {
@@ -362,11 +363,9 @@ function EntryEditor({ date, data }) {
   });
 
   const assigned = rows.filter(row => row.assignedByName);
-  const plannedTotal = plans.reduce((sum, p) => sum + (p.hours || 0), 0);
   return <div className="daily-entry-layout">
     <section className="card daily-card daily-project-picker" aria-labelledby="daily-project-heading">
       <div className="row-wrap daily-header"><h2 id="daily-project-heading">Daily entry</h2><Badge cls="b-primary">{data.memberName}</Badge></div>
-      {!!plans.length && <div className="daily-plan-summary"><div className="row-wrap"><Badge cls="b-primary">Assigned work</Badge><strong>{plans.length} tasks</strong></div><p>{hours(plannedTotal)} h planned · Add any additional work below.</p><div className="stack" style={{gap:4,maxHeight:180,overflowY:'auto'}}>{plans.map(p=><div className="row-wrap" key={p._id}><span className="small" style={{flex:1}}>{p.title}{p.carriedForward?' · Overdue':''}</span><strong className="small">{p.hours==null?'Enter hours':hours(p.hours)+' h'}</strong></div>)}</div></div>}
       <ProjectPicker projects={data.projects} selected={selected} onSelect={chooseProject} />
       {selected && suggestions.length > 0 && <button type="button" className="btn btn-ghost btn-sm daily-open-suggestions"
         onClick={() => chooseProject('')}>View suggestions</button>}
@@ -416,7 +415,7 @@ function EntryEditor({ date, data }) {
               </div>
               <button type="button" className="btn btn-tonal btn-sm" aria-label={`Add ${item.title}`}
                 disabled={!item.canLog || busy || atLimit || remaining === 0 || plans.some(p => p.workItemId === item.id)} onClick={() => add(item)}>
-                <Plus size={15} /> Add
+                {plans.some(p => p.workItemId === item.id) ? 'Assigned' : <><Plus size={15} /> Add</>}
               </button>
             </li>;
           })}
@@ -438,7 +437,7 @@ function EntryEditor({ date, data }) {
             <Badge cls="b-primary">{date === today() ? 'Today’s total' : 'Total'} <span className="mono">{totalHours(rows)} h</span></Badge>
           </output>
           {assigned.length > 0 && <Badge cls="b-primary">{assigned.length} assigned</Badge>}
-          {pendingCount > 1 && <button type="button" className="btn btn-outline btn-sm" disabled={!!busy} onClick={saveAll}>
+          {(pendingCount > 1 || rows.some(row=>row.planId && !row._id && row.collapsed)) && <button type="button" className="btn btn-outline btn-sm" disabled={!!busy} onClick={saveAll}>
             {busy === 'all' ? 'Saving…' : `Keep drafts (${pendingCount})`}
           </button>}
           <div className="stack" style={{ gap: 2 }}>

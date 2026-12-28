@@ -1,7 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { CalendarDays, ChevronLeft, ChevronRight, ClipboardList, Plus, Send, Trash2, Search, Upload } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { api, useApi, useToast } from '../lib.jsx';
+import { api, useApi, useAuth, useToast } from '../lib.jsx';
 import { Badge, Empty, ErrorBox, Modal, PageHead, Skeleton } from '../ui.jsx';
 import { reviewPastedRows } from '../work-distribution-import.js';
 
@@ -21,16 +21,67 @@ const repeatLabel = r => r.recurrence === 'unscheduled' ? 'Not scheduled' : r.re
 const hoursHint = task => /^\d+(?:\.\d+)?$/.test(String(task?.hours || '').trim()) ? String(task.hours) : '';
 
 
-export function MyAssignedWork() {
-  const [date,setDate]=useState(today);
-  const response=useApi(`${root}/mine?date=${date}`);
-  const assignments=response.data?.assignments||[];
-  const tomorrow=shift(today(),1);
-  return <section className="card card-pad stack assigned-work-home"><div className="row-wrap"><h2>Assigned work</h2><button className={`btn btn-sm ${date===today()?'btn-primary':'btn-outline'}`} onClick={()=>setDate(today())}>Today</button><button className={`btn btn-sm ${date===tomorrow?'btn-primary':'btn-outline'}`} onClick={()=>setDate(tomorrow)}>Tomorrow</button><div className="spacer"/><button className="btn btn-outline btn-sm" onClick={response.reload}>Refresh</button><Link to={`/daily-work?date=${date}`} className="btn btn-outline btn-sm">Open Daily Work</Link></div>
-    <ErrorBox error={response.error}/>{response.loading?<Skeleton/>:assignments.length?<><Badge cls="b-primary">{assignments.length} tasks · {clockHours(assignments)} h</Badge><div className="table-wrap"><table><thead><tr><th>Project / task</th><th>Assigned by</th><th>Planned hours</th></tr></thead><tbody>{assignments.map(p=><tr key={p._id}><td><strong>{p.title}</strong><div className="small muted">{p.projectName}</div>{p.carriedForward&&<Badge cls="b-warning">{date>today()?'If still pending':'Due '+shortDate(p.date)}</Badge>}</td><td>{p.assignedByName}</td><td>{p.hours==null?'Enter hours':p.hours+' h'}</td></tr>)}</tbody></table></div></>:<Empty title="No assigned work for this date"/>}</section>;
+function PersonalWorkCalendar() {
+  const current = today();
+  const firstWorkday = new Date(current).getUTCDay() === 0 ? shift(current, 1) : current;
+  const [week, setWeek] = useState(() => monday(firstWorkday));
+  const [weekday, setWeekday] = useState(() => (new Date(firstWorkday).getUTCDay() + 6) % 7);
+  const date = shift(week, weekday);
+  const maxDate = shift(current, 90);
+  const response = useApi(`${root}/mine/week?from=${week}`);
+  const { reload } = response;
+  useEffect(() => {
+    const refresh = () => { if (!document.hidden) reload(); };
+    window.addEventListener('focus', refresh);
+    const timer = window.setInterval(refresh, 30000);
+    return () => { window.removeEventListener('focus', refresh); window.clearInterval(timer); };
+  }, [reload]);
+  const byDate = new Map((response.data?.days || []).map(d => [d.date, d.assignments]));
+  const assignments = byDate.get(date) || [];
+  const changeWeek = offset => {
+    const next = shift(week, offset);
+    setWeek(next);
+    setWeekday(Math.max(0, Math.min(weekday, Math.round((Date.parse(maxDate)-Date.parse(next))/86400000))));
+  };
+  return <section className="stack">
+    <div className="card card-pad stack distribution-controls">
+      <div className="row-wrap"><CalendarDays size={18}/><strong>{weekLabel(week)}</strong>
+        <button className="btn btn-outline icon-btn" aria-label="Previous week" onClick={()=>changeWeek(-7)}><ChevronLeft size={17}/></button>
+        <button className="btn btn-outline icon-btn" aria-label="Next week" disabled={shift(week,7)>maxDate} onClick={()=>changeWeek(7)}><ChevronRight size={17}/></button>
+        <button className="btn btn-outline btn-sm" onClick={()=>{setWeek(monday(firstWorkday));setWeekday((new Date(firstWorkday).getUTCDay()+6)%7);}}>This week</button>
+        <div className="spacer"/><button className="btn btn-outline btn-sm" onClick={reload}>Refresh</button>
+      </div>
+      <div className="distribution-days" role="group" aria-label="Workday">{days.map((day,i)=>{
+        const d=shift(week,i), items=byDate.get(d);
+        return <button key={d} className={`distribution-day ${weekday===i?'selected':''}`} aria-pressed={weekday===i} disabled={d>maxDate} onClick={()=>setWeekday(i)}>
+          <strong>{day}{d===current?' · Today':''}</strong><span>{shortDate(d)}</span><small>{items ? `${items.length} assigned` : d>maxDate?'Unavailable':response.loading?'Loading…':'—'}</small>
+        </button>;
+      })}</div>
+    </div>
+    <ErrorBox error={response.error}/>
+    <section className="card">
+      <div className="card-head row-wrap"><div><h3>{days[weekday]} · {shortDate(date)} {date.slice(0,4)}</h3><p className="small muted">{assignments.length} assigned · {clockHours(assignments)} h planned</p></div><div className="spacer"/>
+        <Link className="btn btn-outline btn-sm" to={`/daily-work?date=${date}`}>{date>current?'Preview Daily Work':'Open Daily Work'}</Link>
+      </div>
+      {date>current && <p className="small muted card-pad personal-calendar-hint">Unfinished tasks may carry forward. Future work can change when tasks are completed.</p>}
+      {response.loading ? <Skeleton/> : response.error ? null : assignments.length ? <div className="table-wrap distribution-table"><table><thead><tr><th>Project</th><th>Task</th><th>Assigned by</th><th>Hours</th><th>Due date</th><th>Status</th></tr></thead><tbody>
+        {assignments.map(p=><tr key={p._id}><td>{p.projectName}</td><td><strong>{p.title}</strong>{p.description&&<div className="small muted personal-task-description">{p.description}</div>}</td><td>{p.assignedByName}</td><td>{p.hours==null?'Not set':p.hours+' h'}</td><td>{shortDate(p.date)}{p.carriedForward&&!p.completed&&<div><Badge cls="b-warning">{date>current?'If still pending':'Carry-over'}</Badge></div>}</td><td><Badge cls={p.completed?'b-success':'b-warning'}>{p.completed?'Completed':'Pending'}</Badge></td></tr>)}
+      </tbody></table></div> : <Empty title="No assigned work for this date"/>}
+    </section>
+  </section>;
 }
 
 export default function WorkDistribution() {
+  const { can } = useAuth();
+  const [view,setView] = useState(can.manage ? 'manage' : 'mine');
+  if (can.super) return <ManageWorkDistribution/>;
+  if (!can.manage) return <div className="stack distribution-page"><PageHead title="Work Distribution"/><PersonalWorkCalendar/></div>;
+  return <div className="stack distribution-page"><PageHead title="Work Distribution"/><div className="row-wrap" role="group" aria-label="Work Distribution view"><button className={`btn btn-sm ${view==='manage'?'btn-primary':'btn-outline'}`} aria-pressed={view==='manage'} onClick={()=>setView('manage')}>Manage assignments</button><button className={`btn btn-sm ${view==='mine'?'btn-primary':'btn-outline'}`} aria-pressed={view==='mine'} onClick={()=>setView('mine')}>My assignments</button></div>
+    <div hidden={view!=='manage'}><ManageWorkDistribution embedded/></div>{view==='mine'&&<PersonalWorkCalendar/>}
+  </div>;
+}
+
+function ManageWorkDistribution({embedded=false}) {
   const toast = useToast();
   const [week, setWeek] = useState(() => monday(today()));
   const [weekday, setWeekday] = useState(() => Math.min(5, (new Date(today()).getUTCDay() + 6) % 7));
@@ -130,7 +181,7 @@ export default function WorkDistribution() {
     try { const p = await api(`${root}/assignments/${row._id}/retry`, { method: 'POST',body:row.delivery==='unconfigured'?{channelId:row.channelId||channelId}:{} }); toast(statusNames[p.delivery]); info.reload(); } catch(e) { setError(e); } finally { setBusy(false); }
   }
   return <div className="stack distribution-page">
-    <PageHead title="Work Distribution" subtitle="Assign work to your team or yourself." />
+    {!embedded && <PageHead title="Work Distribution" subtitle="Assign work to your team or yourself." />}
     <ErrorBox error={error || projects.error || info.error || channels.error} />
     <section className="card card-pad stack distribution-controls">
       <div className="distribution-filter-grid"><label className="field"><span>Project</span><select className="select" value={project} onChange={e => changeProject(e.target.value)} disabled={busy}><option value="">Choose a project</option>{(projects.data?.projects || []).map(p => <option key={p._id} value={p._id}>{p.name}</option>)}</select></label>
