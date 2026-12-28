@@ -9,6 +9,7 @@ import { Client, ClientAssignment, ClientProject, ClientPermission, ProjectWorkI
 import { dailyModels } from '../src/daily-work/models.js';
 import { clock, shiftDate } from '../src/daily-work/dates.js';
 import { attachPlan, assignmentText, planDate, planHours, planKey, nextDue, scheduleSpec, plansForDay } from '../src/daily-work/planning.js';
+import { groupDistributionEntries } from '../src/daily-work/slack.js';
 import { reviewPastedRows } from '../../client/src/work-distribution-import.js';
 
 test('plan helpers validate dates, blank hours, immutable attribution and safe Slack mentions', () => {
@@ -42,6 +43,30 @@ test('Excel review resolves exact descriptions across renamed tasks and never gu
   assert.deepEqual(rows.map(p => [p.workItemId,p.memberId,p.date,p.hours]), [['a','employee','2026-12-28','0.5'],['b','','2026-12-28','']]);
   const unlabeled = reviewPastedRows('Task\tDescription\tTime\tAssigned To\tTarget Date\t\nPayment\tProcess payment\t0.5\tRidhi\t\tFriday',tasks,people,'2026-12-28');
   assert.equal(unlabeled[0].date,'2027-01-01');
+});
+
+test('future preview calculates upcoming recurring occurrences without writing',async()=>{
+  const today=clock().date,tomorrow=shiftDate(today,1);
+  const date=new Date(tomorrow).getUTCDay()===0?shiftDate(tomorrow,1):tomorrow;
+  const yesterday=shiftDate(today,-1);
+  const base={memberId:'m',projectId:'p',workItemId:'t',date:yesterday,assignedByName:'Manager',hours:1};
+  const active={...base,_id:'active'};
+  const completed={...base,_id:'root',workItemId:'recurring',completedDate:today,recurrence:'weekly',weekday:new Date(date).getUTCDay()};
+  const later={...base,_id:'later',date,workItemId:'future'};
+  const query=rows=>({sort(){return this},select(){return this},session(){return this},async lean(){return rows}});
+  const models={PlannedWork:{find:()=>query([active,completed,later]),findById:()=>query(null),findOneAndUpdate(){throw new Error('Future preview must not write');}},Submission:{find:()=>query([])}};
+  const rows=await plansForDay(models,'m',date,['p']);
+  assert.ok(rows.some(p=>p._id==='active'&&p.carriedForward));
+  assert.ok(rows.some(p=>p._id==='later'));
+  assert.ok(rows.some(p=>p.seriesId==='root'&&p.date===date&&p.preview));
+  assert.ok(!rows.some(p=>p._id==='root'));
+});
+test('project Slack routing is assignment-specific and never leaks custom or other channel tasks',()=>{
+  const entry=(id,projectId='p',workItemId='t')=>({planId:id,projectId,workItemId,title:id||'self-selected'});
+  const plan=(id,channelId)=>({_id:id,projectId:'p',workItemId:'t',channelId});
+  const rows=[entry('a'),entry('b'),entry('c'),entry('d'),entry('wrong','other'),entry('cancel'),entry(''),entry('main')];
+  const plans=[plan('a','C987654321'),plan('b','C987654321'),plan('c','C111111111'),plan('d',''),plan('wrong','C987654321'),{...plan('cancel','C987654321'),supersededAt:new Date()},plan('main','C123456789')];
+  assert.deepEqual(groupDistributionEntries(rows,plans,'C123456789').map(g=>[g.channelId,g.entries.map(e=>e.title)]),[['C987654321',['a','b']],['C111111111',['c']]]);
 });
 
 test('dated assignments remain separate until employee submits, honour access and budgets, and notify only once', async () => {
@@ -110,7 +135,8 @@ test('dated assignments remain separate until employee submits, honour access an
       await request(employee,`/daily-work/day/${date}/slack`,'POST',{version:draft.version},400);
       const saved=await request(employee,`/daily-work/day/${date}`,'PUT',{version:draft.version,entries:[...draft.entries,{projectId:secondPlan.projectId,workItemId:secondPlan.workItemId,planId:secondPlan._id,title:secondPlan.title,hours:0.5,priority:'high',status:'incomplete'},{projectId:generalProject._id,title:'Self-selected work',hours:3,priority:'normal',status:'incomplete'}]});
       await request(employee,`/daily-work/day/${date}/slack`,'POST',{version:saved.version});
-      assert.equal(messages.at(-1).channel,'C123456789'); assert.match(messages.at(-1).text,/Assigned by: Anjali/); assert.match(messages.at(-1).text,/Self-selected work/); assert.match(messages.at(-1).text,/4.5 hours total/);
+      const main=messages.find(m=>m.channel==='C123456789'); assert.match(main.text,/Assigned by: Anjali/); assert.match(main.text,/Self-selected work/); assert.match(main.text,/4.5 hours total/);
+      const group=messages.at(-1); assert.equal(group.channel,'C987654321'); assert.match(group.text,/1.5 hours total/); assert.doesNotMatch(group.text,/Self-selected work/);
     }
     if(date===clock().date) {
       const existingPlan = (await models.PlannedWork.find({memberId:String(employee._id)}).lean())[0];
@@ -140,6 +166,16 @@ test('dated assignments remain separate until employee submits, honour access an
     assert.ok(!(await request(employee,`/work-distribution/mine?date=${date}`)).assignments.some(p=>p.workItemId===manual._id));
     const scheduled=await request(manager,root+'/confirm','POST',{rows:[{...unscheduled,recurrence:'weekly',weekday:new Date(date).getUTCDay()}],notify:false});
     assert.equal(scheduled.created,1);assert.ok((await models.PlannedWork.findById(pending.assignments[0]._id)).supersededAt);
+    const future=shiftDate(date,1+(new Date(shiftDate(date,1)).getUTCDay()===0?1:0));
+    const editRow={...unscheduled,workItemId:manual._id,date:future,recurrence:'once',hours:0.5,channelId:'C987654321'};
+    await request(employee,`/work-distribution/assignments/${scheduled.assignments[0]._id}`,'PATCH',editRow,403);
+    const edited=await request(manager,`/work-distribution/assignments/${scheduled.assignments[0]._id}`,'PATCH',editRow);
+    assert.equal(edited.assignments[0].date,future);
+    assert.equal((await request(employee,`/work-distribution/mine?date=${future}`)).assignments.find(p=>p.workItemId===manual._id).hours,0.5);
+    await request(manager,`/work-distribution/assignments/${edited.assignments[0]._id}`,'PATCH',{channelOnly:true,channelId:''});
+    assert.equal((await models.PlannedWork.findById(edited.assignments[0]._id)).channelId,'');
+    await request(manager,`/work-distribution/assignments/${edited.assignments[0]._id}`,'DELETE');
+    assert.ok(!(await request(employee,`/work-distribution/mine?date=${future}`)).assignments.some(p=>p.workItemId===manual._id));
     const self=await request(manager,root+'/confirm','POST',{rows:[{...unscheduled,memberId:String(manager._id),recurrence:'unscheduled'}],notify:false});
     assert.equal(self.created,1);
     const untouched=await ProjectWorkItem.findById(master._id).lean(); assert.equal(untouched.weeklyHours,'2'); assert.equal(untouched.notes,'Existing SOP');

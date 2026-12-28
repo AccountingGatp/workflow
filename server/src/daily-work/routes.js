@@ -112,6 +112,10 @@ function canSendToNewSlackChannel(doc) {
     doc.slackChannel !== process.env.DAILY_WORK_SLACK_CHANNEL && ['sent', 'skipped'].includes(doc.delivery);
 }
 
+async function projectSlackStatus(models,doc) {
+  if(!doc || !models.DistributionSlack) return [];
+  return models.DistributionSlack.find({submissionId:doc._id,state:{$ne:'skipped'}}).select('channelName state -_id').lean();
+}
 function publicSubmission(doc, entries = doc.entries) {
   return {
     id: doc._id, date: doc.date, memberId: doc.memberId, memberName: doc.memberName, entries,
@@ -124,6 +128,7 @@ function publicSubmission(doc, entries = doc.entries) {
 r.get('/day/:date', route(async (req, res, models, scope) => {
   enforce(!isSuper(req.user));
   const date = dateValue(req.params.date);
+  if(date > shiftDate(clock().date,90)) fail('Choose a date within the next 90 days');
   const memberId = scope.own;
   const names = await syncClientProjects(models, scope.visible, scope.projects);
   const [projects, submission, assignments, settings] = await Promise.all([
@@ -152,7 +157,7 @@ r.get('/day/:date', route(async (req, res, models, scope) => {
     catalog: await catalogAvailability(models, memberId, date, budgetCatalog.filter((task) => reviewAllowed || !isReview(task.title))),
     assignments: assignments.filter((entry) => scope.dailyProjectIds.has(entry.projectId)), memberName: req.user.name,
     reviewProjects: reviewAllowed ? projects.filter((project) => includes(scope.managed, project.clientId)).map((project) => String(project._id)) : [],
-    submission: live[0] && publicSubmission(live[0], live[0].entries.filter((entry) => visibleEntry(scope, entry))),
+    submission: live[0] && {...publicSubmission(live[0], live[0].entries.filter((entry) => visibleEntry(scope, entry))),projectSlack:await projectSlackStatus(models,live[0])},
     slackEnabled: slackConfigured(),
     hubstaffAccess: !scope.monitorOnly && (isSuper(req.user) || !!settings?.hubstaffAccess),
   });
@@ -171,7 +176,7 @@ r.put('/day/:date', route(async (req, res, models, scope) => {
   const submission = await withBudgetTransaction(models, (session) =>
     saveDay(req.user, models, scope, { date, key, entries, version, reviewAllowed, session }));
   const [live] = await projectWorkflowStatuses([submission.toObject()]);
-  res.json(publicSubmission(live, live.entries.filter((entry) => visibleEntry(scope, entry))));
+  res.json({...publicSubmission(live, live.entries.filter((entry) => visibleEntry(scope, entry))),projectSlack:await projectSlackStatus(models,live)});
 }, false, true));
 
 r.post('/day/:date/slack', route(async (req, res, models, scope) => {
@@ -209,7 +214,7 @@ r.post('/day/:date/slack', route(async (req, res, models, scope) => {
   }
   const result = await deliverSubmission(models, key);
   const [live] = await projectWorkflowStatuses([result.toObject()]);
-  res.json(publicSubmission(live, live.entries.filter((entry) => visibleEntry(scope, entry))));
+  res.json({...publicSubmission(live, live.entries.filter((entry) => visibleEntry(scope, entry))),projectSlack:await projectSlackStatus(models,live)});
 }, false, true));
 
 async function saveDay(user, models, scope, { date, key, entries, version, reviewAllowed, session }) {

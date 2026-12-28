@@ -76,7 +76,7 @@ export async function deliverPlans(models, ids, channelId, deliver = postSlack) 
   if (!ids.length) return;
   const sending = [];
   for (const _id of ids) {
-    const row = await models.PlannedWork.findOneAndUpdate({ _id, channelId, delivery: { $in: ['pending', 'failed'] } },
+    const row = await models.PlannedWork.findOneAndUpdate({ _id, channelId, supersededAt:{$exists:false}, delivery: { $in: ['pending', 'failed'] } },
       { $set: { delivery: 'sending', deliveryAt: new Date() } }, { returnDocument: 'after' }).lean();
     if (row) sending.push(row);
   }
@@ -94,7 +94,8 @@ export async function deliverPlans(models, ids, channelId, deliver = postSlack) 
 // A recurring series has only one open occurrence. Unfinished occurrences carry forward
 // unchanged; after completion, the next due date is calculated from that completion date.
 export async function plansForDay(models, memberId, date, projectIds, session) {
-  if (date > clock().date) return models.PlannedWork.find({ memberId, date, projectId: { $in: projectIds },recurrence:{$ne:'unscheduled'},supersededAt:{$exists:false} }).session(session || null).lean();
+  const today = clock().date;
+  const future = date > today;
   const filter = { memberId, projectId: { $in: projectIds }, date: { $lte: date }, recurrence:{$ne:'unscheduled'}, supersededAt:{$exists:false} };
   const rows = await models.PlannedWork.find(filter).sort('date createdAt').session(session || null).lean();
   const ids = rows.map(p => p._id);
@@ -108,10 +109,13 @@ export async function plansForDay(models, memberId, date, projectIds, session) {
     const done = completed(latest);
     if (!done || done >= date) continue;
     const due = nextDue(root, shiftDate(done,1));
-    if (due > date || date !== clock().date) continue;
-    const _id = planKey(root.memberId,due,root.workItemId);
+    if (due > date || (!future && date !== today)) continue;
+    let _id = planKey(root.memberId,due,root.workItemId);
+    const existing = await models.PlannedWork.findById(_id).session(session || null).lean();
+    if(existing?.supersededAt) _id = createHash('sha256').update(root._id+':'+due+':'+root.updatedAt).digest('hex');
     const { createdAt, updatedAt, __v, completedDate, completedBy, deliveryAt, slackTs, ...copy } = root;
-    const p = await models.PlannedWork.findOneAndUpdate({ _id }, { $setOnInsert: { ...copy, _id, date: due, seriesId: root._id, recurrence: 'once', delivery: 'scheduled' } }, { upsert: true, returnDocument: 'after', session: session || null }).lean();
+    const occurrence = { ...copy, _id, date: due, seriesId: root._id, recurrence: 'once', delivery: 'scheduled' };
+    const p = future ? { ...occurrence, preview: true } : await models.PlannedWork.findOneAndUpdate({ _id }, { $setOnInsert: occurrence }, { upsert: true, returnDocument: 'after', session: session || null }).lean();
     if (!rows.some(r => r._id === p._id)) rows.push(p);
   }
   // On a historical date show its saved entries and open obligations as of that date.
@@ -138,6 +142,7 @@ const r = Router();
 r.get('/mine', ah(async (req, res) => {
   if (isSuper(req.user)) return res.json({ assignments: [] });
   const date = dateValue(req.query.date || clock().date);
+  if(date>shiftDate(clock().date,90)) bad('Choose a date within the next 90 days');
   const models = await dailyModels();
   const projectIds = await models.Project.distinct('_id', { archived: false });
   const plans = await plansForDay(models, String(req.user._id), date, projectIds.map(String));
@@ -197,14 +202,13 @@ r.get('/projects/:projectId', ah(async (req, res) => {
   ]);
   const people = (await Promise.all(users.map(async p => await canSeeProject(p, project) ? p : null))).filter(Boolean);
   const from = dateValue(req.query.from || clock().date);
-  const to = shiftDate(from, 6);
   await models.PlannedWork.updateMany({ workflowProjectId: String(project._id), delivery: 'sending', deliveryAt: { $lt: new Date(Date.now() - 120000) } }, { $set: { delivery: 'uncertain' } });
   const linkedDaily = await models.Project.findOne({workflowProjectId:String(project._id),archived:false}).lean();
   if(linkedDaily && from<=clock().date) {
-    const recurringMembers=await models.PlannedWork.distinct('memberId',{workflowProjectId:String(project._id),recurrence:{$in:['daily','weekly','monthly']}});
+    const recurringMembers=await models.PlannedWork.distinct('memberId',{workflowProjectId:String(project._id),recurrence:{$in:['daily','weekly','monthly']},supersededAt:{$exists:false}});
     for(const memberId of recurringMembers) await plansForDay(models,memberId,clock().date,[String(linkedDaily._id)]);
   }
-  const assignments = await models.PlannedWork.find({ workflowProjectId: String(project._id), date: { $lte: to },supersededAt:{$exists:false} }).sort('date memberName title').lean();
+  const assignments = await models.PlannedWork.find({ workflowProjectId: String(project._id), supersededAt:{$exists:false} }).sort('date memberName title').lean();
   const ids=assignments.map(p=>p._id);
   const logged=ids.length ? await models.Submission.find({'entries.planId':{$in:ids}}).select('date memberId __v entries._id entries.planId entries.status').sort('date').lean() : [];
   const done=new Set(logged.flatMap(d=>d.entries.filter(e=>e.status==='complete').map(e=>e.planId)));
@@ -215,13 +219,13 @@ r.get('/projects/:projectId', ah(async (req, res) => {
     if(last) p.latestEntry={date:last.date,memberId:last.memberId,entryId:String(last.entries.find(e=>e.planId===p._id)._id),version:last.__v};
   }
   // Show current-week plans plus older unfinished obligations.
-  const relevant=assignments.filter(p=>p.date>=from||!p.completed);
+  const relevant=assignments.filter(p=>p.date>=from||!p.completed||(!p.seriesId && ['daily','weekly','monthly'].includes(p.recurrence)));
 
   res.json({ tasks: tasks.filter(t => !isReview(t.title)).map(t => ({ _id: t._id, title: t.title, description: t.notes, frequency: t.frequency, executionDay: t.executionDay,
     hours: t.weeklyHours, eligible: people.map(p => String(p._id)) })),
   people: people.map(({ _id, name, email }) => ({ _id, name, email })), assignments: relevant });
 }));
-export async function confirmWorkDistribution(user, projectId, { rows, channelId, notify = true } = {}) {
+export async function confirmWorkDistribution(user, projectId, { rows, channelId, notify = true } = {}, replaceRoot = null) {
   if (!roles.includes(user.role)) throw new HttpError(403,'You do not have permission for this');
   const project = await projectFor(user, projectId);
   if (!Array.isArray(rows) || !rows.length || rows.length > 40 || rows.some(row => !row || typeof row !== 'object' || Array.isArray(row))) bad('Select 1–40 assignments');
@@ -271,14 +275,29 @@ export async function confirmWorkDistribution(user, projectId, { rows, channelId
   const leave = await leaveDates(models.Leave, prepared.map(p => p.date).sort()[0], prepared.map(p => p.date).sort().at(-1));
   const created = await withBudgetTransaction(models, async session => {
     const added = [];
+    if (replaceRoot) {
+      const active = await models.PlannedWork.findOne({_id:replaceRoot._id,supersededAt:{$exists:false},updatedAt:replaceRoot.updatedAt}).session(session).lean();
+      if (!active) throw new HttpError(409,'Assignment changed. Refresh and try again.');
+      const family = {_id: replaceRoot._id};
+      const familyFilter = {$or:[family,{seriesId:replaceRoot._id}],supersededAt:{$exists:false}};
+      if (await models.PlannedWork.exists({...familyFilter,delivery:'sending'}).session(session)) bad('Slack delivery is in progress. Try again.');
+      await models.PlannedWork.updateMany(familyFilter,{$set:{supersededAt:new Date()}},{session});
+    }
     for (const row of prepared) {
       const existing = await models.PlannedWork.findById(row._id).session(session).lean();
-      if (existing) {
+      if (existing && !existing.supersededAt) {
+        if (replaceRoot) bad('The selected task is already assigned on that date');
         if (existing.hours !== row.hours || existing.priority !== row.priority || existing.channelId !== row.channelId || (existing.recurrence || 'once') !== row.recurrence || existing.weekday !== row.weekday || existing.monthDay !== row.monthDay) bad(`${row.title} is already assigned for this date with different settings`);
         continue;
       }
-      if (['daily','weekly','monthly'].includes(row.recurrence) && await models.PlannedWork.exists({memberId:row.memberId, workItemId:row.workItemId, recurrence:{$in:['daily','weekly','monthly']},seriesId:{$exists:false}}).session(session)) bad(row.title + ' already has a recurring assignment');
-      if(row.recurrence==='unscheduled'){await models.PlannedWork.create([row],{session});added.push(row._id);continue;}
+      if (existing?.supersededAt && (existing.completedDate || await models.Submission.exists({'entries.planId':existing._id}).session(session))) bad('This assignment has logged history. Choose a new start date.');
+      if (['daily','weekly','monthly'].includes(row.recurrence) && await models.PlannedWork.exists({memberId:row.memberId, workItemId:row.workItemId, recurrence:{$in:['daily','weekly','monthly']},seriesId:{$exists:false},supersededAt:{$exists:false}}).session(session)) bad(row.title + ' already has a recurring assignment');
+      const persist = async () => {
+        if (existing?.supersededAt) await models.PlannedWork.replaceOne({_id:row._id,supersededAt:{$exists:true}},row,{session});
+        else await models.PlannedWork.create([row],{session});
+        added.push(row._id);
+      };
+      if(row.recurrence==='unscheduled'){await persist();continue;}
       if (row.recurrence === 'once' && leave.has(`${row.memberId}:${row.date}`)) bad(`${row.memberName} is on leave on ${row.date}`);
       const existingDay = await models.Submission.findById(`${row.memberId}:${row.date}`).session(session).lean();
       if (existingDay?.entries.some(e => e.projectId === row.projectId && (e.workItemId === row.workItemId || (!e.workItemId && e.title === row.title)))) bad(`${row.title} is already logged by ${row.memberName} on ${row.date}`);
@@ -296,7 +315,7 @@ export async function confirmWorkDistribution(user, projectId, { rows, channelId
         const reserved = pending.filter(p => !loggedIds.has(p._id)).reduce((sum,p) => sum + Math.round((p.hours || 0) * 100),0);
         if (reserved + Math.round(row.hours * 100) > Math.round(balance.remainingHours * 100)) bad(`${row.title}: other planned work already uses part of the ${balance.period} allocation`);
       }
-      await models.PlannedWork.create([row], { session }); added.push(row._id);
+      await persist();
       await models.PlannedWork.updateOne({_id:planKey(row.memberId,'unscheduled',row.workItemId),recurrence:'unscheduled'},{$set:{supersededAt:new Date()}},{session});
     }
     return added;
@@ -309,10 +328,50 @@ export async function confirmWorkDistribution(user, projectId, { rows, channelId
   return { assignments, created: created.length, skipped: prepared.length - created.length };
 }
 r.post('/projects/:projectId/confirm', ah(async (req,res) => res.json(await confirmWorkDistribution(req.user, req.params.projectId, req.body))));
+// Edits/cancellations apply to a series, not its historical Daily Work entries.
+async function managedPlan(req, models) {
+  const occurrence = await models.PlannedWork.findById(req.params.id).lean();
+  if (!occurrence || occurrence.supersededAt) throw new HttpError(404,'Assignment not found');
+  const plan = occurrence.seriesId ? await models.PlannedWork.findById(occurrence.seriesId).lean() : occurrence;
+  if (!plan || plan.supersededAt) throw new HttpError(404,'Assignment not found');
+  await projectFor(req.user, plan.workflowProjectId);
+  return plan;
+}
+r.patch('/assignments/:id', ah(async(req,res)=>{
+  const models=await dailyModels(), plan=await managedPlan(req,models);
+  const body=req.body||{};
+  const family={$or:[{_id:plan._id},{seriesId:plan._id}],supersededAt:{$exists:false}};
+  if(body.channelOnly===true){
+    const {channels}=await availableChannels(req.user,models);
+    const channel=channels.find(c=>c.id===body.channelId);
+    if(body.channelId&&!channel) bad('Select a saved Slack channel');
+    await withBudgetTransaction(models,async session=>{
+      if(await models.PlannedWork.exists({...family,delivery:'sending'}).session(session)) bad('Slack delivery is in progress');
+      await models.PlannedWork.updateMany({...family,channelId:{$ne:channel?.id||''}},{$set:{channelId:channel?.id||'',channelName:channel?.name||'',delivery:'unconfigured'},$unset:{slackTs:'',deliveryAt:''}},{session});
+    });
+    return res.json({updated:true});
+  }
+  // Replacing a schedule preserves previous submissions and prevents duplicate active series.
+  const result=await confirmWorkDistribution(req.user,plan.workflowProjectId,{rows:[{
+    workItemId:body.workItemId||plan.workItemId,memberId:body.memberId||plan.memberId,date:body.date,
+    hours:body.hours,priority:body.priority,recurrence:body.recurrence,weekday:body.weekday,monthDay:body.monthDay,skipWeekend:body.skipWeekend
+  }],channelId:body.channelId,notify:false},plan);
+  res.json(result);
+}));
+r.delete('/assignments/:id',ah(async(req,res)=>{
+  const models=await dailyModels(),plan=await managedPlan(req,models);
+  await withBudgetTransaction(models,async session=>{
+    const family={$or:[{_id:plan._id},{seriesId:plan._id}],supersededAt:{$exists:false}};
+    if(await models.PlannedWork.exists({...family,delivery:'sending'}).session(session)) bad('Slack delivery is in progress');
+    await models.PlannedWork.updateMany(family,{$set:{supersededAt:new Date()}},{session});
+  });
+  await audit(req.user,'work.distribution.cancel',{entity:'ClientProject',entityId:plan.workflowProjectId,client:plan.clientId,project:plan.workflowProjectId,summary:'Cancelled assignment '+plan.title});
+  res.json({deleted:true});
+}));
 r.post('/assignments/:id/retry', ah(async (req, res) => {
   const models = await dailyModels();
   const plan = await models.PlannedWork.findById(req.params.id).lean();
-  if (!plan) throw new HttpError(404, 'Assignment not found');
+  if (!plan || plan.supersededAt) throw new HttpError(404, 'Assignment not found');
   await projectFor(req.user, plan.workflowProjectId);
   if (!['pending', 'failed', 'unconfigured'].includes(plan.delivery)) throw new HttpError(409, 'Delivery is already confirmed or uncertain; check Slack before retrying');
   const { channels } = await availableChannels(req.user, models);
@@ -326,7 +385,7 @@ r.post('/assignments/:id/retry', ah(async (req, res) => {
 }));
 r.patch('/assignments/:id/status', ah(async(req,res)=>{
   const models=await dailyModels(), plan=await models.PlannedWork.findById(req.params.id).lean();
-  if(!plan) throw new HttpError(404,'Assignment not found');
+  if(!plan || plan.supersededAt) throw new HttpError(404,'Assignment not found');
   await projectFor(req.user,plan.workflowProjectId);
   if(plan.recurrence==='unscheduled') bad('Schedule this task first');
   if(plan.date>clock().date) bad('This assignment is not due yet');

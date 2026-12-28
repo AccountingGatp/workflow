@@ -22,8 +22,8 @@ const deliveryLabel = {
   uncertain: 'Slack delivery could not be confirmed.',
 };
 
-function DateField({ value, onChange, label = 'Work date' }) {
-  return <label className="field"><span>{label}</span><input className="input" type="date" max={today()} value={value}
+function DateField({ value, onChange, label = 'Work date', future = false }) {
+  return <label className="field"><span>{label}</span><input className="input" type="date" max={future ? new Date(Date.parse(today())+90*86400000).toISOString().slice(0,10) : today()} value={value}
     onChange={(event) => event.target.value && onChange(event.target.value)} /></label>;
 }
 
@@ -245,25 +245,27 @@ function EntryEditor({ date, data }) {
         setPlans(day.plans || []);
         if (!inFlight.current) setRows(old => {
           const newPlans = (day.plans || []).filter(p => !old.some(row => row.planId === p._id));
-          return [...old.filter(r => !r.planId || r._id || (day.plans || []).some(p => p._id === r.planId)), ...newPlans.map(p => newPlanRow(p, day))];
+          return [...old.filter(r => !r.planId || r._id || (day.plans || []).some(p => p._id === r.planId)).map(r => { const p = !r._id && (day.plans || []).find(p=>p._id===r.planId); return p ? {...r,...newPlanRow(p,day),note:r.note,hours:p.hours==null?r.hours:p.hours} : r; }), ...newPlans.map(p => newPlanRow(p, day))];
         });
       }
     } catch { /* Keep the current balance visible if the connection drops. */ }
   }, [date]);
   useEffect(() => {
-    window.addEventListener('focus', refreshAvailability);
-    return () => window.removeEventListener('focus', refreshAvailability);
+    const refresh = () => { if (!document.hidden && !inFlight.current) refreshAvailability(); };
+    const timer = window.setInterval(refresh, 30000);
+    window.addEventListener('focus', refresh);
+    return () => {window.clearInterval(timer);window.removeEventListener('focus', refresh);};
   }, [refreshAvailability]);
 
   useEffect(() => {
-    if (!['pending', 'sending', 'failed'].includes(submission?.delivery)) return;
+    if (!['pending', 'sending', 'failed'].includes(submission?.delivery) && !submission?.projectSlack?.some(p=>['pending','sending','failed'].includes(p.state))) return;
     let stopped = false;
     const check = async () => {
       if (inFlight.current || document.hidden) return;
       try {
         const { submission: latest } = await api(`${root}/day/${date}`);
         if (stopped || inFlight.current || !latest) return;
-        setSubmission((current) => latest.version >= current.version ? latest : current);
+        setSubmission((current) => !current || latest.version >= current.version ? latest : current);
       } catch { /* Check again on the next interval. */ }
     };
     const timer = window.setInterval(check, 15000);
@@ -273,7 +275,7 @@ function EntryEditor({ date, data }) {
       window.clearInterval(timer);
       window.removeEventListener('focus', check);
     };
-  }, [date, submission?.delivery]);
+  }, [date, submission?.delivery, submission?.projectSlack?.map(p=>p.state).join(',')]);
 
   async function saveRows(changes, { remove = false, suggested = false, all = false } = {}) {
     const first = changes[0];
@@ -456,6 +458,7 @@ function EntryEditor({ date, data }) {
       {remindToSend && <p id="daily-slack-reminder" className="daily-editor-feedback small muted">
         Send to Slack to submit your Daily Work.
       </p>}
+      {!!submission?.projectSlack?.length && <div className="daily-editor-feedback small muted" role="status">Project Slack: {submission.projectSlack.map(p=>`#${p.channelName||'project channel'} — ${p.state==='sent'?'sent':p.state==='uncertain'?'verify in Slack':p.state==='failed'?'retry queued':p.state}`).join(' · ')}</div>}
       {atLimit && <div className="daily-editor-feedback small muted" role="status">Daily limit reached. Remove a task to add another.</div>}
       {(error || (submission?.delivery && submission.delivery !== 'skipped')) && <div className="daily-editor-feedback stack">
         <ErrorBox error={error} />
@@ -791,7 +794,7 @@ function Missing({ date, preview }) {
 
 export default function DailyWork() {
   const [params, setParams] = useSearchParams();
-  const [date, setDate] = useState(today);
+  const [date, setDate] = useState(() => /^\d{4}-\d{2}-\d{2}$/.test(params.get('date') || '') ? params.get('date') : today());
   const { user, can } = useAuth();
   const toast = useToast();
   const [sendingMissing, setSendingMissing] = useState(false);
@@ -802,7 +805,7 @@ export default function DailyWork() {
   const requested = params.get('tab');
   const tab = tabs.some(([id]) => id === requested) ? requested : can.super ? 'status' : 'entry';
   const day = useApi(tab === 'entry' ? `${root}/day/${date}` : null);
-  const choose = (id) => setParams(id === 'entry' ? {} : { tab: id });
+  const choose = (id) => { if(id !== 'entry' && date > today()) setDate(today()); setParams(id === 'entry' ? {} : { tab: id }); };
   const reportDate = ['entry', 'missing'].includes(tab) ? date : today();
   const preview = useApi(can.super && reportDate <= today() ? `${root}/missing/${reportDate}/slack` : null);
   const { reload: refreshPreview } = preview;
@@ -830,7 +833,7 @@ export default function DailyWork() {
   }
   return <div className="daily-work-page" data-entry={tab === 'entry' ? '' : undefined}>
     <PageHead title="Daily Work">
-      {['entry', 'missing'].includes(tab) && <DateField value={date} onChange={setDate} />}
+      {['entry', 'missing'].includes(tab) && <DateField value={date} onChange={setDate} future={tab === 'entry'} />}
       {can.super && <button type="button" className="btn btn-outline" disabled={sendingMissing || !preview.data?.slackEnabled}
         onClick={sendMissing}><Send size={16} aria-hidden="true" />
         {sendingMissing ? 'Sending…' : 'Send missing submissions to Slack'}
@@ -865,7 +868,7 @@ export default function DailyWork() {
         aria-current={id === tab ? 'page' : undefined} onClick={() => choose(id)}>{label}</button>)}
     </nav>
     {tab === 'entry' && (day.error ? <ErrorBox error={day.error} /> : day.loading || day.data?.date !== date ? <Skeleton /> :
-      <EntryEditor key={date} date={date} data={day.data} />)}
+      date > today() ? <section className="card card-pad stack"><div className="row-wrap"><h2>Upcoming assigned work</h2><div className="spacer"/><button className="btn btn-outline btn-sm" onClick={day.reload}>Refresh</button><button className="btn btn-outline btn-sm" onClick={()=>setDate(today())}>Back to today</button></div><p className="small muted">Preview only. Pending work may carry forward; you can log and add your own tasks on the work date.</p><strong>{day.data.plans.length} tasks · {totalHours(day.data.plans)} h planned</strong>{day.data.plans.length ? <div className="table-wrap"><table><thead><tr><th>Project / task</th><th>Assigned by</th><th>Hours</th></tr></thead><tbody>{day.data.plans.map(p=><tr key={p._id}><td><strong>{p.title}</strong><div className="small muted">{p.projectName}{p.carriedForward?' · If still pending':''}</div></td><td>{p.assignedByName}</td><td>{p.hours==null?'Not set':p.hours+' h'}</td></tr>)}</tbody></table></div>:<Empty title="No assigned work for this date"/>}</section> : <EntryEditor key={date} date={date} data={day.data} />)}
     {tab === 'status' && <DailyTaskStatus date={date} readOnly />}
     {reportViews.includes(tab) && <DailyReports tab={tab} date={date} setDate={setDate} openEntry={() => choose('entry')} me={user._id} />}
     {tab === 'missing' && <Missing date={date} preview={can.super ? preview : undefined} />}
