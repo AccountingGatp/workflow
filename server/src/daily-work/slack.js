@@ -91,6 +91,7 @@ export function dailySubmissionText({ memberName, date, entries }, slackUserId, 
     lines.push(`${index + 1}. ${escape(project.name)} - ${hoursLabel(showHours(project.hours))}`);
     for (const [taskIndex, entry] of project.entries.entries()) {
       lines.push(`   Task ${taskIndex + 1}: ${escape(entry.title)} (${showHours(entry.hours)}h) - Priority: ${priority[entry.priority] || 'Medium'}${automationSuffix(entry, automation)}`);
+      if (entry.assignedByName && !report) lines.push(`      Assigned by: ${escape(entry.assignedByName)}`);
       if (entry.note && !report) lines.push(`      Note: ${escape(entry.note)}`);
       if (entry.incompleteReason && entry.status !== 'complete') lines.push(`      ${report ? 'Reason' : 'Incomplete'}: ${escape(entry.incompleteReason)}`);
     }

@@ -7,6 +7,7 @@ import { applyTaskTransition } from '../services/task-review.js';
 import { isAssignedProjectManager } from '../services/project-managers.js';
 import { canManageProject, canMonitorAllWork, isSuper, superAdminIds } from '../services/access.js';
 import { dailyModels, withBudgetTransaction } from './models.js';
+import { attachPlan, plansForDay } from './planning.js';
 import { importDailyProjects } from './import-projects.js';
 import { dailyScope, includes, roster, validateProjectLink, workflowProjects } from './access.js';
 import { canLogReview, catalogAvailability, catalogCollation, ensureReviewCatalog, isReview, periodLimits, projectBudgetUsage, taskName, validateBudgets, withClientBudgets } from './budgets.js';
@@ -139,12 +140,15 @@ r.get('/day/:date', route(async (req, res, models, scope) => {
   ]);
   const workItems = await listClientWork(projects, req.user, date, undefined, catalog);
   const budgetCatalog = withClientBudgets(catalog, workItems);
+  const plans = (await plansForDay(models, memberId, date, projects.map(p => String(p._id))))
+    .filter(p => workItems.some(item => item.id === p.workItemId && item.canLog));
   res.json({
     date, entryLimit: dailyEntryLimit,
     projects: projects.map((project) => ({
       ...project, clientName: names.get(project.clientId), canAddCustomTask: canLogCustomOnAnyVisibleProject(req.user),
     })),
     workItems,
+    plans: plans.map(({ channelId, channelName, delivery, slackTs, ...plan }) => plan),
     catalog: await catalogAvailability(models, memberId, date, budgetCatalog.filter((task) => reviewAllowed || !isReview(task.title))),
     assignments: assignments.filter((entry) => scope.dailyProjectIds.has(entry.projectId)), memberName: req.user.name,
     reviewProjects: reviewAllowed ? projects.filter((project) => includes(scope.managed, project.clientId)).map((project) => String(project._id)) : [],
@@ -180,6 +184,13 @@ r.post('/day/:date/slack', route(async (req, res, models, scope) => {
   enforce(submission.entries.every((entry) => visibleEntry(scope, entry)));
   if (submission.delivery === 'uncertain') throw new HttpError(409, 'The last Slack delivery could not be confirmed.');
   if (submission.__v !== req.body.version) throw new HttpError(409, 'This submission changed. Reload it before sending.');
+  // Explicit assignments are drafts until the employee includes them in their normal submission.
+  const planProjects = await models.Project.find({ ...visibleProjects(scope), archived: false }).lean();
+  const plans = await plansForDay(models, scope.own, date, planProjects.map(p => String(p._id)));
+  const work = plans.length ? await listClientWork(planProjects, req.user, date) : [];
+  if (plans.some(p => work.some(item => item.id === p.workItemId && item.canLog) && !submission.entries.some(e => e.planId === p._id))) {
+    fail('Include your assigned tasks in Daily Work before sending to Slack.');
+  }
   const newChannel = canSendToNewSlackChannel(submission);
   const needsQueue = submission.delivery == null || submission.delivery === 'skipped' ||
     (submission.delivery === 'sent' && !slackConfirmed(submission));
@@ -220,6 +231,7 @@ async function saveDay(user, models, scope, { date, key, entries, version, revie
   const budgetCatalog = withClientBudgets(catalog, workItems);
   const [before] = previous ? await projectWorkflowStatuses([previous.toObject()], undefined, session) : [];
   const saved = [];
+  const plans = await plansForDay(models, scope.own, date, projectIds, session);
   const completed = new Set();
   for (const input of entries) {
     const existing = input._id && previous?.entries.id(idValue(input._id));
@@ -280,6 +292,8 @@ async function saveDay(user, models, scope, { date, key, entries, version, revie
     const completedId = await saveWorkflowEntry({ user, models, project: linkedProject, row, existing, input, date, session,
       managed: !scope.monitorOnly && includes(scope.managed, clientId), period: catalogTask?.period });
     if (completedId) completed.add(completedId);
+    attachPlan(row, input, existing, plans);
+    if (row.planId && saved.some(item => item.planId === row.planId)) fail('An assigned task can only be included once');
     if (row.status === 'incomplete' && row.workflowStatus !== 'pending_review') row.incompleteReason = existing?.incompleteReason;
     saved.push(row);
   }
@@ -305,7 +319,7 @@ async function saveDay(user, models, scope, { date, key, entries, version, revie
 }
 
 function comparableEntry(entry) {
-  return ['_id', 'projectId', 'catalogId', 'workflowTaskId', 'workflowStatus', 'workItemId', 'title', 'description', 'note', 'incompleteReason', 'hours', 'priority', 'status'].map((field) => String(entry[field] ?? ''));
+  return ['_id', 'projectId', 'catalogId', 'workflowTaskId', 'workflowStatus', 'workItemId', 'planId', 'assignedByName', 'title', 'description', 'note', 'incompleteReason', 'hours', 'priority', 'status'].map((field) => String(entry[field] ?? ''));
 }
 
 function markUnsent(submission) {

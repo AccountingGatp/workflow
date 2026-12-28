@@ -583,3 +583,37 @@ tbody tr.clickable:hover td { background: var(--surface-2); }
 .automation-arrow { flex: none; margin-left: auto; color: var(--text-3); }
 .automation-project-card:hover .automation-arrow, .automation-card:hover .automation-arrow { color: var(--primary); }
 .automation-edit { align-self: flex-end; margin: 0 10px 10px; }
+
+/* Weekday planning, using the same tokens as the rest of Workflow. */
+.distribution-page { gap: 14px; }
+.distribution-page .page-head { margin-bottom: 0; }
+.distribution-controls { gap: 14px; }
+.distribution-filter-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.distribution-days { display: grid; grid-template-columns: repeat(6, minmax(0,1fr)); gap: 8px; }
+.distribution-day { display: grid; gap: 3px; text-align: left; padding: 12px; background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: var(--r-md); cursor: pointer; font: inherit; min-width: 0; }
+.distribution-day span, .distribution-day small { color: var(--text-3); }
+.distribution-day.selected { background: var(--primary-soft); border-color: var(--primary); color: var(--primary); }
+.distribution-day.selected span, .distribution-day.selected small { color: var(--primary); }
+.distribution-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 14px; align-items: start; }
+.distribution-grid > .card { overflow: hidden; gap: 0; }
+.distribution-search { margin: 12px 14px 4px; }
+.distribution-scroll { max-height: min(54vh, 540px); overflow: auto; padding: 6px 14px 14px; }
+.distribution-task, .distribution-draft { display: flex; align-items: start; justify-content: space-between; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.distribution-task > div { min-width: 0; display: grid; gap: 4px; }
+.distribution-task .btn { flex-shrink: 0; }
+.distribution-draft { display: grid; gap: 6px; }
+.distribution-task:last-child, .distribution-draft:last-child { border-bottom: 0; }
+.distribution-draft-fields { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, .7fr) minmax(0, 1fr); gap: 8px; }
+.distribution-draft-fields :is(.input,.select), .distribution-filter-grid .select { width: 100%; min-width: 0; }
+.distribution-table { max-height: 400px; overflow: auto; }
+.distribution-table th { position: sticky; top: 0; z-index: 1; background: var(--surface-2); }
+.distribution-review { display: grid; gap: 8px; max-height: 48vh; overflow: auto; margin-top: 10px; }
+.distribution-review > div { border: 1px solid var(--border); border-radius: var(--r-md); padding: 10px; display: grid; gap: 6px; overflow-wrap: anywhere; }
+.distribution-review .input { max-width: 130px; }
+.assigned-work-home { margin-bottom: 18px; }
+.daily-plan-summary { margin: 10px 0 14px; background: var(--primary-soft); padding: 10px; border-radius: var(--r-md); display: grid; gap: 3px; color: var(--text); }
+.daily-plan-summary p { font-size: .86rem; }
+.daily-assigned-entry { border-inline-start: 3px solid var(--primary); }
+.assigned-by { color: var(--primary); font-size: .8rem; font-weight: 600; }
+@media (max-width: 950px) { .distribution-filter-grid { grid-template-columns: 1fr; } .distribution-grid { grid-template-columns: 1fr; } .distribution-days { grid-template-columns: repeat(3,minmax(0,1fr)); } }
+@media (max-width: 480px) { .distribution-day { padding: 8px; } .distribution-draft-fields { grid-template-columns: 1fr; } }

@@ -59,6 +59,8 @@ const entry = new Schema({
   workflowTaskId: String,
   workflowStatus: String,
   workItemId: String,
+  planId: String,
+  assignedByName: String,
   title: text,
   description: String,
   note: { type: String, maxlength: 500 },
@@ -67,6 +69,22 @@ const entry = new Schema({
   priority: { type: String, enum: ['low', 'normal', 'high'], required: true },
   status: { type: String, enum: ['incomplete', 'complete'], required: true },
 });
+// Date-specific management assignments are separate from master tasks and submitted work.
+const plannedWorkSchema = new Schema({
+  _id: String,
+  memberId: text, memberName: text, date: text,
+  projectId: text, workflowProjectId: text, clientId: text, projectName: text,
+  workItemId: text, title: text, description: String,
+  hours: { type: Number, min: 0, max: 24, default: null },
+  priority: { type: String, enum: ['low', 'normal', 'high'], default: 'normal' },
+  assignedBy: text, assignedByName: text,
+  channelId: text, channelName: String,
+  delivery: { type: String, enum: ['pending', 'sending', 'sent', 'failed', 'uncertain'], default: 'pending' },
+  deliveryAt: Date, slackTs: String,
+}, timestamps);
+plannedWorkSchema.index({ memberId: 1, date: 1 });
+plannedWorkSchema.index({ workflowProjectId: 1, date: 1 });
+
 const submissionSchema = new Schema({
   _id: String,
   memberId: text,
@@ -151,6 +169,7 @@ export async function dailyModels() {
     Member: model('DailyMember', memberSchema, 'members'),
     Leave: model('DailyLeave', leaveSchema, 'leave'),
     Submission: model('DailySubmission', submissionSchema, 'daily_submissions'),
+    PlannedWork: model('DailyPlannedWork', plannedWorkSchema, 'planned_work'),
     SubmissionArchive: model('DailySubmissionArchive', submissionArchiveSchema, 'daily_submission_archive'),
     Report: model('DailySlackReport', reportSchema, 'slack_report_runs'),
     StatusReminder: model('DailyStatusReminder', statusReminderSchema, 'status_reminders'),

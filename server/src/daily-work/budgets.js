@@ -115,8 +115,8 @@ export function withClientBudgets(catalog, workItems) {
   }))];
 }
 
-export async function catalogAvailability(models, memberId, date, catalog) {
-  const budgets = await periodUsage(models, memberId, date, catalog, budgetKeys(catalog));
+export async function catalogAvailability(models, memberId, date, catalog, session) {
+  const budgets = await periodUsage(models, memberId, date, catalog, budgetKeys(catalog), session);
   return catalog.map((task) => {
     const { period, hours, spent, start, end } = budgets.get(taskBudget(task, date).key);
     return { ...task, period, hours, remainingHours: Math.max(0, cents(hours) - spent) / 100,
