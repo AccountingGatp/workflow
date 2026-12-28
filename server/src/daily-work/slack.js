@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { HttpError } from '../middleware/auth.js';
 import { slackUserIdPattern, User } from '../models/index.js';
 import { loadEntryAutomation, entryAutomationCode } from '../services/task-automation.js';
@@ -117,7 +118,8 @@ export async function postSlack(text, { channel = process.env.DAILY_WORK_SLACK_C
   return data;
 }
 
-export async function deliverSubmission({ Submission }, id) {
+export async function deliverSubmission(models, id) {
+  const {Submission}=models;
   if (!slackConfigured()) return Submission.findById(id);
   const now = new Date();
   const sending = await Submission.findOneAndUpdate({
@@ -138,12 +140,78 @@ export async function deliverSubmission({ Submission }, id) {
       deliveryAfter: new Date(+now + (error.retrySeconds || 60) * 1000),
     } }, { returnDocument: 'after' });
   }
-  return Submission.findOneAndUpdate(filter, { $set: {
-    delivery: 'sent',
+  const confirmed = await Submission.findOneAndUpdate(filter, { $set: {
+    delivery: 'sent', distributionSlackPending: true,
     firstSlackSentAt: firstSlackDelivery(sending) || new Date(),
     slackChannel: sending.slackChannel || result.channel || process.env.DAILY_WORK_SLACK_CHANNEL,
     slackTs: sending.slackTs || result.ts,
   } }, { returnDocument: 'after' });
+  if(confirmed && models.DistributionSlack) {
+    try { await queueDistributionSlack(models, confirmed._id); await sendDistributionSlack(models, confirmed._id, 2); }
+    catch(error) { console.error('Project Slack queue:',error.message); }
+  }
+  return confirmed;
+}
+
+// Route only entries linked to a manager assignment, never the entire Team Meet report.
+// A channel can receive multiple entries but receives no other project's tasks unless explicitly routed there.
+export function groupDistributionEntries(entries, plans, mainChannel) {
+  const byId = new Map(plans.map(p=>[p._id,p]));
+  const groups=new Map();
+  for(const entry of entries) {
+    const plan=byId.get(entry.planId);
+    if(!plan || plan.supersededAt || plan.projectId!==entry.projectId || plan.workItemId!==entry.workItemId ||
+      !slackChannelIdPattern.test(plan.channelId||'') || plan.channelId===mainChannel) continue;
+    if(!groups.has(plan.channelId)) groups.set(plan.channelId,{channelId:plan.channelId,channelName:plan.channelName,entries:[],planIds:[]});
+    const group=groups.get(plan.channelId);group.entries.push(entry);group.planIds.push(plan._id);
+  }
+  return [...groups.values()];
+}
+const digest = text=>createHash('sha256').update(text).digest('hex');
+async function queueDistributionSlack(models,id) {
+  const submission=await models.Submission.findOne({_id:id,delivery:'sent',distributionSlackPending:true}).lean();
+  if(!submission)return;
+  const ids=submission.entries.map(e=>e.planId).filter(Boolean);
+  const plans=await models.PlannedWork.find({_id:{$in:ids},memberId:submission.memberId,supersededAt:{$exists:false}}).lean();
+  const groups=groupDistributionEntries(submission.entries,plans,submission.slackChannel||process.env.DAILY_WORK_SLACK_CHANNEL);
+  const member=groups.length?await User.findById(submission.memberId).select('+slackUserId').lean():null;
+  const automation=groups.length?await loadEntryAutomation([submission]):null;
+  // Serialize writes with Daily Work saves; flag stays set if a group is actively being sent.
+  await models.Submission.db.transaction(async session=>{
+    const locked=await models.Submission.findOneAndUpdate({_id:id,__v:submission.__v,delivery:'sent',distributionSlackPending:true},{$set:{distributionSlackPending:false}},{session});
+    if(!locked)return;
+    if(await models.DistributionSlack.exists({submissionId:id,state:'sending'}).session(session)) {
+      await models.Submission.updateOne({_id:id},{$set:{distributionSlackPending:true}},{session});return;
+    }
+    await models.DistributionSlack.updateMany({submissionId:id,channelId:{$nin:groups.map(g=>g.channelId)},state:{$in:['pending','failed']}},{$set:{state:'skipped'}},{session});
+    for(const group of groups) {
+      const text=dailySubmissionText({...submission,entries:group.entries},member?.slackUserId,false,automation);
+      const key=digest(id+':'+group.channelId),hash=digest(text);
+      const previous=await models.DistributionSlack.findById(key).session(session).lean();
+      if(previous?.state==='uncertain' || (previous?.hash===hash && previous.state!=='skipped'))continue;
+      await models.DistributionSlack.updateOne({_id:key},{$set:{submissionId:id,channelId:group.channelId,channelName:group.channelName,planIds:group.planIds,text,hash,state:'pending',deliveryAfter:new Date()}},{upsert:true,session});
+    }
+  });
+}
+async function sendDistributionSlack(models,submissionId,limit=4) {
+  const candidates=await models.DistributionSlack.find({...submissionId&&{submissionId},state:{$in:['pending','failed']},deliveryAfter:{$lte:new Date()}}).sort('deliveryAfter').limit(limit).lean();
+  for(const candidate of candidates) {
+    const row=await models.DistributionSlack.findOneAndUpdate({_id:candidate._id,hash:candidate.hash,state:{$in:['pending','failed']}},{$set:{state:'sending',deliveryAt:new Date()}},{returnDocument:'after'}).lean();
+    if(!row)continue;
+    const filter={_id:row._id,state:'sending',hash:row.hash};
+    try {
+      // A manager may have removed or changed the channel since this post was queued.
+      const count=await models.PlannedWork.countDocuments({_id:{$in:row.planIds},channelId:row.channelId,supersededAt:{$exists:false}});
+      const submission=await models.Submission.findById(row.submissionId).select('delivery slackChannel slackTs').lean();
+      if(count!==new Set(row.planIds).size || !submission || !slackConfirmed(submission) || submission.slackChannel===row.channelId) {
+        await models.DistributionSlack.updateOne(filter,{$set:{state:'skipped'}});continue;
+      }
+      const result=await postSlack(row.text,{channel:row.channelId,thread:row.slackTs});
+      await models.DistributionSlack.updateOne(filter,{$set:{state:'sent',slackTs:row.slackTs||result.ts}});
+    } catch(error) {
+      await models.DistributionSlack.updateOne(filter,{$set:{state:error.definite?'failed':'uncertain',deliveryAfter:new Date(Date.now()+(error.retrySeconds||60)*1000)}});
+    }
+  }
 }
 
 export async function retrySlack(models) {
@@ -156,4 +224,10 @@ export async function retrySlack(models) {
     delivery: { $in: ['pending', 'failed'] }, deliveryAfter: { $lte: now },
   }).select('_id').sort('deliveryAfter').limit(4).lean();
   for (const { _id } of due) await deliverSubmission(models, _id);
+  if(models.DistributionSlack) {
+    await models.DistributionSlack.updateMany({state:'sending',deliveryAt:{$lt:new Date(+now-120000)}},{$set:{state:'uncertain'}});
+    const pending=await models.Submission.find({delivery:'sent',distributionSlackPending:true}).select('_id').limit(4).lean();
+    for(const {_id} of pending) await queueDistributionSlack(models,_id);
+    await sendDistributionSlack(models);
+  }
 }

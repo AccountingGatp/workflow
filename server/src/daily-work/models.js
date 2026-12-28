@@ -104,12 +104,21 @@ const submissionSchema = new Schema({
   delivery: { type: String, enum: ['pending', 'sending', 'sent', 'skipped', 'failed', 'uncertain'] },
   deliveryAt: Date,
   deliveryAfter: Date,
+  distributionSlackPending: Boolean,
 }, options);
 submissionSchema.index({ date: 1, memberId: 1 });
 submissionSchema.index({ memberId: 1, date: 1 });
 submissionSchema.index({ 'entries.projectId': 1, date: 1 });
 submissionSchema.index({ delivery: 1, deliveryAfter: 1 });
 
+const distributionSlackSchema = new Schema({
+  _id: String, submissionId: text, channelId: text, channelName: String,
+  planIds: [String], text: text, hash: text, slackTs: String,
+  state: {type:String,enum:['pending','sending','sent','failed','uncertain','skipped'],required:true},
+  deliveryAfter: Date, deliveryAt: Date,
+}, timestamps);
+distributionSlackSchema.index({state:1,deliveryAfter:1});
+distributionSlackSchema.index({submissionId:1});
 const submissionArchiveSchema = new Schema({
   cleanupId: { type: String, required: true, index: true },
   actor: Schema.Types.ObjectId,
@@ -177,6 +186,7 @@ export async function dailyModels() {
     Leave: model('DailyLeave', leaveSchema, 'leave'),
     Submission: model('DailySubmission', submissionSchema, 'daily_submissions'),
     PlannedWork: model('DailyPlannedWork', plannedWorkSchema, 'planned_work'),
+    DistributionSlack: model('DistributionSlack', distributionSlackSchema, 'distribution_slack_deliveries'),
     DistributionChannel: model('DistributionChannel', distributionChannelSchema, 'distribution_channels'),
     SubmissionArchive: model('DailySubmissionArchive', submissionArchiveSchema, 'daily_submission_archive'),
     Report: model('DailySlackReport', reportSchema, 'slack_report_runs'),
