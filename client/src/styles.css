@@ -610,7 +610,9 @@ tbody tr.clickable:hover td { background: var(--surface-2); }
 .distribution-review { display: grid; gap: 8px; max-height: 48vh; overflow: auto; margin-top: 10px; }
 .distribution-review > div { border: 1px solid var(--border); border-radius: var(--r-md); padding: 10px; display: grid; gap: 6px; overflow-wrap: anywhere; }
 .distribution-review .input { max-width: 130px; }
-.assigned-work-home { margin-bottom: 18px; }
+.personal-calendar-hint { padding-block: 8px; margin: 0; }
+.personal-task-description { max-width: 420px; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 3px; }
+.distribution-day:disabled { opacity: .45; cursor: not-allowed; }
 .daily-plan-summary { margin: 10px 0 14px; background: var(--primary-soft); padding: 10px; border-radius: var(--r-md); display: grid; gap: 3px; color: var(--text); }
 .daily-plan-summary p { font-size: .86rem; }
 .daily-assigned-entry { border-inline-start: 3px solid var(--primary); }

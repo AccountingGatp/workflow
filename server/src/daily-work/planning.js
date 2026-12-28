@@ -93,13 +93,19 @@ export async function deliverPlans(models, ids, channelId, deliver = postSlack) 
 
 // A recurring series has only one open occurrence. Unfinished occurrences carry forward
 // unchanged; after completion, the next due date is calculated from that completion date.
-export async function plansForDay(models, memberId, date, projectIds, session) {
-  const today = clock().date;
-  const future = date > today;
+async function planSources(models, memberId, date, projectIds, session) {
   const filter = { memberId, projectId: { $in: projectIds }, date: { $lte: date }, recurrence:{$ne:'unscheduled'}, supersededAt:{$exists:false} };
   const rows = await models.PlannedWork.find(filter).sort('date createdAt').session(session || null).lean();
   const ids = rows.map(p => p._id);
   const submissions = ids.length ? await models.Submission.find({ memberId, date: { $lte: date }, 'entries.planId': { $in: ids } }).select('date entries.planId entries.status').sort('date').session(session || null).lean() : [];
+  return { rows, submissions };
+}
+export async function plansForDay(models, memberId, date, projectIds, session, options = {}) {
+  const today = clock().date;
+  const future = date > today;
+  const source = options.source || await planSources(models, memberId, date, projectIds, session);
+  const rows = source.rows.filter(p=>p.date<=date);
+  const submissions = source.submissions.filter(s=>s.date<=date);
   const completion = new Map();
   for (const doc of submissions) for (const e of doc.entries) if (e.planId && e.status === 'complete') completion.set(e.planId, doc.date);
   const completed = p => p.completedDate && p.completedDate <= date ? p.completedDate : completion.get(p._id);
@@ -115,12 +121,12 @@ export async function plansForDay(models, memberId, date, projectIds, session) {
     if(existing?.supersededAt) _id = createHash('sha256').update(root._id+':'+due+':'+root.updatedAt).digest('hex');
     const { createdAt, updatedAt, __v, completedDate, completedBy, deliveryAt, slackTs, ...copy } = root;
     const occurrence = { ...copy, _id, date: due, seriesId: root._id, recurrence: 'once', delivery: 'scheduled' };
-    const p = future ? { ...occurrence, preview: true } : await models.PlannedWork.findOneAndUpdate({ _id }, { $setOnInsert: occurrence }, { upsert: true, returnDocument: 'after', session: session || null }).lean();
+    const p = future || options.readOnly ? { ...occurrence, preview: true } : await models.PlannedWork.findOneAndUpdate({ _id }, { $setOnInsert: occurrence }, { upsert: true, returnDocument: 'after', session: session || null }).lean();
     if (!rows.some(r => r._id === p._id)) rows.push(p);
   }
   // On a historical date show its saved entries and open obligations as of that date.
   const loggedToday = new Set(submissions.filter(d => d.date === date).flatMap(d => d.entries.map(e => e.planId)));
-  return rows.filter(p => loggedToday.has(p._id) || !completed(p))
+  return rows.filter(p => loggedToday.has(p._id) || !completed(p) || (options.includeCompleted && (p.date===date || completed(p)===date)))
     .map(p => ({ ...p, completed: !!completed(p), carriedForward: p.date < date }))
     .sort((a,b) => a.date.localeCompare(b.date));
 }
@@ -139,6 +145,18 @@ export function attachPlan(row, input, existing, plans) {
 }
 
 const r = Router();
+async function visiblePlanIds(user, plans) {
+  const activeTaskIds = new Set((await ProjectWorkItem.distinct('_id', { _id: { $in: plans.map(p => p.workItemId) }, active: { $ne: false } })).map(String));
+  const projects = await ClientProject.find({ _id: { $in: plans.map(p => p.workflowProjectId) }, deletedAt: null }).lean();
+  const activeClients = new Set((await Client.distinct('_id',{_id:{$in:projects.map(p=>p.client)},status:{$ne:'inactive'}})).map(String));
+  const visible = new Set((await Promise.all(projects.map(async p => activeClients.has(String(p.client)) && await canSeeProject(user, p) ? String(p._id) : null))).filter(Boolean));
+  return p => visible.has(p.workflowProjectId) && activeTaskIds.has(p.workItemId);
+}
+const personalPlan = p => ({
+  _id:p._id, projectId:p.projectId, workItemId:p.workItemId, projectName:p.projectName, title:p.title, description:p.description,
+  assignedByName:p.assignedByName, date:p.date, hours:p.hours, priority:p.priority, completed:p.completed, carriedForward:p.carriedForward,
+  recurrence:p.recurrence, preview:p.preview,
+});
 r.get('/mine', ah(async (req, res) => {
   if (isSuper(req.user)) return res.json({ assignments: [] });
   const date = dateValue(req.query.date || clock().date);
@@ -146,10 +164,24 @@ r.get('/mine', ah(async (req, res) => {
   const models = await dailyModels();
   const projectIds = await models.Project.distinct('_id', { archived: false });
   const plans = await plansForDay(models, String(req.user._id), date, projectIds.map(String));
-  const activeTaskIds = new Set((await ProjectWorkItem.distinct('_id', { _id: { $in: plans.map(p => p.workItemId) }, active: { $ne: false } })).map(String));
-  const projects = await ClientProject.find({ _id: { $in: plans.map(p => p.workflowProjectId) }, deletedAt: null }).lean();
-  const visible = new Set((await Promise.all(projects.map(async p => await canSeeProject(req.user, p) ? String(p._id) : null))).filter(Boolean));
-  res.json({ assignments: plans.filter(p => visible.has(p.workflowProjectId) && activeTaskIds.has(p.workItemId)).map(({ channelId, channelName, delivery, slackTs, ...p }) => p) });
+  const visible = await visiblePlanIds(req.user,plans);
+  res.json({ assignments: plans.filter(visible).map(({ channelId, channelName, delivery, slackTs, ...p }) => p) });
+}));
+// One read-only, self-scoped weekly response; no future occurrences or notifications are created.
+r.get('/mine/week', ah(async(req,res)=>{
+  const from=dateValue(req.query.from || clock().date);
+  const max=shiftDate(clock().date,90);
+  if(new Date(from).getUTCDay()!==1 || from>max) bad('Choose a Monday within the next 90 days');
+  const dates=Array.from({length:6},(_,i)=>shiftDate(from,i)).filter(d=>d<=max);
+  if(isSuper(req.user)) return res.json({days:dates.map(date=>({date,assignments:[]}))});
+  const models=await dailyModels();
+  const memberId=String(req.user._id);
+  const projectIds=(await models.Project.distinct('_id',{archived:false})).map(String);
+  const source=await planSources(models,memberId,dates.at(-1),projectIds);
+  const visible=await visiblePlanIds(req.user,source.rows);
+  const scoped={...source,rows:source.rows.filter(visible)};
+  const days=await Promise.all(dates.map(async date=>({date,assignments:(await plansForDay(models,memberId,date,projectIds,null,{source:scoped,readOnly:true,includeCompleted:true})).map(personalPlan)})));
+  res.json({days});
 }));
 r.use(requireRole(...roles));
 r.get('/projects', ah(async (req, res) => {
