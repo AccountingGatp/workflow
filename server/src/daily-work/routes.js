@@ -141,7 +141,7 @@ r.get('/day/:date', route(async (req, res, models, scope) => {
   const workItems = await listClientWork(projects, req.user, date, undefined, catalog);
   const budgetCatalog = withClientBudgets(catalog, workItems);
   const plans = (await plansForDay(models, memberId, date, projects.map(p => String(p._id))))
-    .filter(p => workItems.some(item => item.id === p.workItemId && item.canLog));
+    .filter(p => workItems.some(item => item.id === p.workItemId));
   res.json({
     date, entryLimit: dailyEntryLimit,
     projects: projects.map((project) => ({
@@ -188,7 +188,7 @@ r.post('/day/:date/slack', route(async (req, res, models, scope) => {
   const planProjects = await models.Project.find({ ...visibleProjects(scope), archived: false }).lean();
   const plans = await plansForDay(models, scope.own, date, planProjects.map(p => String(p._id)));
   const work = plans.length ? await listClientWork(planProjects, req.user, date) : [];
-  if (plans.some(p => work.some(item => item.id === p.workItemId && item.canLog) && !submission.entries.some(e => e.planId === p._id))) {
+  if (plans.some(p => !p.completed && work.some(item => item.id === p.workItemId) && !submission.entries.some(e => e.planId === p._id))) {
     fail('Include your assigned tasks in Daily Work before sending to Slack.');
   }
   const newChannel = canSendToNewSlackChannel(submission);
@@ -289,13 +289,26 @@ async function saveDay(user, models, scope, { date, key, entries, version, revie
     if (existing?.workflowTaskId && input.workflowTaskId && input.workflowTaskId !== existing.workflowTaskId) {
       fail('Remove the entry and add another to change its linked task');
     }
-    const completedId = await saveWorkflowEntry({ user, models, project: linkedProject, row, existing, input, date, session,
-      managed: !scope.monitorOnly && includes(scope.managed, clientId), period: catalogTask?.period });
-    if (completedId) completed.add(completedId);
+    // A distribution occurrence has its own lifecycle, independent of legacy recurring Task records.
+    // Attach by exact master ID before deciding whether to link a legacy task.
+    if (master) row.workItemId = master.id;
     attachPlan(row, input, existing, plans);
+    if (row.planId && !existing?.workflowTaskId) {
+      if (!master && !existing) fail('This assigned master task is no longer available');
+      row.title = master?.title || existing.title;
+      row.description = master?.description || existing?.description;
+    } else {
+      const completedId = await saveWorkflowEntry({ user, models, project: linkedProject, row, existing, input, date, session,
+        managed: !scope.monitorOnly && includes(scope.managed, clientId), period: catalogTask?.period });
+      if (completedId) completed.add(completedId);
+    }
     if (row.planId && saved.some(item => item.planId === row.planId)) fail('An assigned task can only be included once');
     if (row.status === 'incomplete' && row.workflowStatus !== 'pending_review') row.incompleteReason = existing?.incompleteReason;
     saved.push(row);
+  }
+  // Keep mandatory assignments in saved work, even if a client removes the entry from its payload.
+  for (const existing of previous?.entries || []) {
+    if (existing.planId && !saved.some(row => String(row._id) === String(existing._id))) fail('Assigned tasks cannot be removed');
   }
   // A full-day save cannot remove entries for a client whose access was revoked.
   for (const existing of previous?.entries || []) {
@@ -342,7 +355,7 @@ r.patch('/day/:date/members/:memberId/entries/:id/status', route(async (req, res
   const entryId = idValue(req.params.id);
   const own = scope.own === memberId;
   const graceDay = isStatusUpdateGraceDay(date);
-  enforce(own || (!scope.monitorOnly && (req.user.role === 'manager' || includes(scope.members, memberId))));
+  enforce(own || (!scope.monitorOnly && (['manager','admin'].includes(req.user.role) || includes(scope.members, memberId))));
   const { status, version } = req.body;
   if (!['incomplete', 'complete'].includes(status)) fail('Choose a valid status');
   const reason = status === 'incomplete' && req.body.reason !== undefined ? textValue(req.body.reason, 500) : undefined;
@@ -351,7 +364,7 @@ r.patch('/day/:date/members/:memberId/entries/:id/status', route(async (req, res
     const doc = await models.Submission.findById(`${memberId}:${date}`).session(session);
     const entry = doc?.entries.id(entryId);
     if (!entry) throw new HttpError(404, 'Task entry not found');
-    enforce(own ? visibleEntry(scope, entry) : managedEntry(scope, entry));
+    enforce(own ? visibleEntry(scope, entry) : managedEntry(scope, entry) || (req.user.role === 'admin' && !!entry.planId));
     if (doc.__v !== version) throw new HttpError(409, 'This task changed. Refresh before saving again.');
     if (doc.delivery === 'sending') throw new HttpError(409, 'Slack delivery is in progress. Try again in a moment.');
 

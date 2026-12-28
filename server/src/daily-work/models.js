@@ -78,12 +78,19 @@ const plannedWorkSchema = new Schema({
   hours: { type: Number, min: 0, max: 24, default: null },
   priority: { type: String, enum: ['low', 'normal', 'high'], default: 'normal' },
   assignedBy: text, assignedByName: text,
-  channelId: text, channelName: String,
-  delivery: { type: String, enum: ['pending', 'sending', 'sent', 'failed', 'uncertain'], default: 'pending' },
+  channelId: {type:String,default:''}, channelName: String,
+  recurrence: { type: String, enum: ['once', 'daily', 'weekly', 'monthly','unscheduled'], default: 'once' },
+  weekday: Number, monthDay: Number, skipWeekend: Boolean, seriesId: String,
+  completedDate: String, completedBy: String, supersededAt: Date,
+  delivery: { type: String, enum: ['pending', 'sending', 'sent', 'failed', 'uncertain', 'scheduled', 'unconfigured'], default: 'pending' },
   deliveryAt: Date, slackTs: String,
 }, timestamps);
 plannedWorkSchema.index({ memberId: 1, date: 1 });
 plannedWorkSchema.index({ workflowProjectId: 1, date: 1 });
+plannedWorkSchema.index({ seriesId: 1, date: 1 });
+const distributionChannelSchema = new Schema({
+  _id: String, name: text, createdBy: text,
+}, timestamps);
 
 const submissionSchema = new Schema({
   _id: String,
@@ -170,6 +177,7 @@ export async function dailyModels() {
     Leave: model('DailyLeave', leaveSchema, 'leave'),
     Submission: model('DailySubmission', submissionSchema, 'daily_submissions'),
     PlannedWork: model('DailyPlannedWork', plannedWorkSchema, 'planned_work'),
+    DistributionChannel: model('DistributionChannel', distributionChannelSchema, 'distribution_channels'),
     SubmissionArchive: model('DailySubmissionArchive', submissionArchiveSchema, 'daily_submission_archive'),
     Report: model('DailySlackReport', reportSchema, 'slack_report_runs'),
     StatusReminder: model('DailyStatusReminder', statusReminderSchema, 'status_reminders'),

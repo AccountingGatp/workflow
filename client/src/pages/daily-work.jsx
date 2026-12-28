@@ -95,14 +95,10 @@ const entryPayload = ({ _id, projectId, title, description, note, hours, status,
 });
 
 function newPlanRow(plan, data) {
-  const task = data.workItems.find(item => item.id === plan.workItemId);
-  const budget = data.catalog.find(b => b.workItemId === plan.workItemId || (b.projectId === plan.projectId && nameKey(b.title) === nameKey(plan.title)));
-  const cap = budget ? Math.min(24, budget.remainingHours) : 24;
-  return { key: `plan-${plan._id}`, planId: plan._id, assignedByName: plan.assignedByName, plannedHours: plan.hours,
+  return { key: `plan-${plan._id}`, planId: plan._id, assignedByName: plan.assignedByName, plannedHours: plan.hours, carriedForward: plan.carriedForward, dueDate: plan.date,
     projectId: plan.projectId, projectName: plan.projectName, workItemId: plan.workItemId, title: plan.title, description: plan.description || '',
-    status: task?.occurrence?.status === 'done' ? 'complete' : 'incomplete', priority: plan.priority || 'normal',
-    hours: plan.hours == null ? '' : Math.min(plan.hours, cap), workflowTaskId: task?.occurrenceDueToday ? task.occurrence?.id : undefined,
-    workflowStatus: task?.occurrence?.status, checklist: task?.occurrence?.checklist };
+    status: 'incomplete', priority: plan.priority || 'normal',
+    hours: plan.hours == null ? '' : plan.hours };
 }
 function initialRows(data) {
   const saved = (data.submission?.entries || []).map(entry => savedRow(entry));
@@ -248,8 +244,8 @@ function EntryEditor({ date, data }) {
         setCatalog(day.catalog);
         setPlans(day.plans || []);
         if (!inFlight.current) setRows(old => {
-          const newPlans = (day.plans || []).filter(p => !old.some(row => row.planId === p._id || (row.projectId === p.projectId && row.workItemId === p.workItemId)));
-          return newPlans.length ? [...old, ...newPlans.map(p => newPlanRow(p, day))] : old;
+          const newPlans = (day.plans || []).filter(p => !old.some(row => row.planId === p._id));
+          return [...old.filter(r => !r.planId || r._id || (day.plans || []).some(p => p._id === r.planId)), ...newPlans.map(p => newPlanRow(p, day))];
         });
       }
     } catch { /* Keep the current balance visible if the connection drops. */ }
@@ -339,7 +335,14 @@ function EntryEditor({ date, data }) {
     setBusy('slack');
     setError(null);
     try {
-      const response = await api(`${root}/day/${date}/slack`, { method: 'POST', body: { version: submission.version } });
+      let current = submission;
+      const assignedDrafts = rows.filter(row => row.planId && !row._id && row.hours !== '');
+      if (assignedDrafts.length) {
+        current = await api(`${root}/day/${date}`, { method: 'PUT', body: { entries: [...(submission?.entries || []), ...assignedDrafts.map(entryPayload)], version: submission?.version } });
+        setSubmission(current);
+        setRows(old => old.map(row => { const saved = current.entries.find(e => e.planId && e.planId === row.planId); return saved ? savedRow(saved,row.key) : row; }));
+      }
+      const response = await api(`${root}/day/${date}/slack`, { method: 'POST', body: { version: current.version } });
       setSubmission(response);
       toast(deliveryLabel[response.delivery] || 'Slack delivery is queued.');
     } catch (error) { setError(error); }
@@ -361,7 +364,7 @@ function EntryEditor({ date, data }) {
   return <div className="daily-entry-layout">
     <section className="card daily-card daily-project-picker" aria-labelledby="daily-project-heading">
       <div className="row-wrap daily-header"><h2 id="daily-project-heading">Daily entry</h2><Badge cls="b-primary">{data.memberName}</Badge></div>
-      {!!plans.length && <div className="daily-plan-summary"><div className="row-wrap"><Badge cls="b-primary">Assigned work</Badge><strong>{plans.length} tasks</strong></div><p>{hours(plannedTotal)} h planned · Add any additional work below.</p></div>}
+      {!!plans.length && <div className="daily-plan-summary"><div className="row-wrap"><Badge cls="b-primary">Assigned work</Badge><strong>{plans.length} tasks</strong></div><p>{hours(plannedTotal)} h planned · Add any additional work below.</p><div className="stack" style={{gap:4,maxHeight:180,overflowY:'auto'}}>{plans.map(p=><div className="row-wrap" key={p._id}><span className="small" style={{flex:1}}>{p.title}{p.carriedForward?' · Overdue':''}</span><strong className="small">{p.hours==null?'Enter hours':hours(p.hours)+' h'}</strong></div>)}</div></div>}
       <ProjectPicker projects={data.projects} selected={selected} onSelect={chooseProject} />
       {selected && suggestions.length > 0 && <button type="button" className="btn btn-ghost btn-sm daily-open-suggestions"
         onClick={() => chooseProject('')}>View suggestions</button>}
@@ -439,10 +442,10 @@ function EntryEditor({ date, data }) {
           <div className="stack" style={{ gap: 2 }}>
             <button type="button" className="btn btn-primary btn-sm" onClick={sendToSlack}
               aria-describedby={!data.slackEnabled ? 'daily-slack-setup' : remindToSend ? 'daily-slack-reminder' : undefined}
-              disabled={!data.slackEnabled || !!busy || rows.some((row) => !row.collapsed) ||
-                (!submission?.entries.length && !submission?.slackPosted) ||
+              disabled={!data.slackEnabled || !!busy || rows.some((row) => !row.collapsed && !(row.planId && !row._id && row.hours !== '')) ||
+                (!submission?.entries.length && !submission?.slackPosted && !rows.some(row => row.planId && !row._id && row.hours !== '')) ||
                 ['sending', 'pending', 'uncertain'].includes(submission?.delivery) ||
-                (submission?.delivery === 'sent' && !submission.awaitingSlack && !submission.canSendToNewSlackChannel)}>
+                (submission?.delivery === 'sent' && !submission.awaitingSlack && !submission.canSendToNewSlackChannel && !rows.some(row => row.planId && !row._id))}>
               <Send size={16} />{busy === 'slack' ? 'Sending…' :
                 submission?.canSendToNewSlackChannel ? 'Send to new Slack channel' : 'Send to Slack'}
             </button>
@@ -470,7 +473,7 @@ function EntryEditor({ date, data }) {
             !data.workItems.some((item) => item.projectId === row.projectId && nameKey(item.title) === nameKey(row.title));
           const planned = plans.find(p => p._id === row.planId);
           const normalMax = original && !customEdit ? original.hours : task ? Math.min(24, remaining) : 24;
-          const maxHours = planned?.hours != null ? Math.min(normalMax, planned.hours) : normalMax;
+          const maxHours = planned?.hours != null ? planned.hours : normalMax;
           const hintId = `hours-limit-${row.key}`;
           return <DailyTaskCard key={row.key} entry={row} onOpen={() => {
             newEntry.current = row.key;
@@ -479,7 +482,7 @@ function EntryEditor({ date, data }) {
             <form onSubmit={(event) => { event.preventDefault(); saveRows([row]); }}>
               <fieldset className="daily-entry-fields" disabled={!!busy}>
                 <span className="small muted daily-row-project">{row.projectName}</span>
-                {row.assignedByName && <div className="assigned-by">Assigned by {row.assignedByName}</div>}
+                {row.assignedByName && <div className="assigned-by">Assigned by {row.assignedByName} · Required{row.carriedForward && ` · Overdue since ${row.dueDate}`}</div>}
                 <div className="daily-task-heading">
                   <div className="stack daily-task-name">
                     {linked ? <>
@@ -497,7 +500,7 @@ function EntryEditor({ date, data }) {
                 <div className="daily-entry-grid">
                   <div className="field">
                     <label htmlFor={`hours-${row.key}`}>Hours</label>
-                    <input id={`hours-${row.key}`} className="input" type="number" min="0" max={maxHours} step="0.01" required value={row.hours}
+                    <input id={`hours-${row.key}`} className="input" type="number" min="0" max={maxHours} step="0.01" required value={row.hours} readOnly={!!row.planId && (planned?.hours != null || !!original)}
                       aria-describedby={original || task || planned || row.hoursAdjusted ? hintId : undefined}
                       data-entry-focus={!!row.title || undefined}
                       onFocus={(event) => event.target.select()}
@@ -509,11 +512,11 @@ function EntryEditor({ date, data }) {
                     {(original || task || planned || row.hoursAdjusted) && <span id={hintId} className="hint" aria-live="polite">
                       {row.hoursAdjusted ? `Adjusted to ${hours(maxHours)} h.` : original
                         ? `Up to ${hours(maxHours)} h${customEdit ? '' : ' · Saved time can only be reduced'}`
-                        : `Up to ${hours(maxHours)} h${planned?.hours != null ? ' · Assigned allocation' : task ? ` · ${task.period}${task.review ? ' · across projects' : ''}` : ''}`}
+                        : `Up to ${hours(maxHours)} h${planned?.hours != null ? ' · Assigned (locked)' : task ? ` · ${task.period}${task.review ? ' · across projects' : ''}` : ''}`}
                     </span>}
                   </div>
                   <div className="field"><label htmlFor={`priority-${row.key}`}>Priority</label>
-                    <select id={`priority-${row.key}`} className="select" value={row.priority} onChange={(event) => update(row.key, { priority: event.target.value })}>
+                    <select id={`priority-${row.key}`} className="select" value={row.priority} disabled={!!row.planId} onChange={(event) => update(row.key, { priority: event.target.value })}>
                     <option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option>
                   </select></div>
                 </div>
