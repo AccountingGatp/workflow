@@ -9,6 +9,7 @@ import { createWorkflowStore } from './daily-work-data.js';
 import Layout from './Layout.jsx';
 import Automations from './pages/automations.jsx';
 import DailyWork from './pages/daily-work.jsx';
+import WorkDistribution from './pages/work-distribution.jsx';
 import TaskReminders from './pages/task-reminders.jsx';
 import Settings from './pages/settings.jsx';
 import { McpConnections, McpConsent } from './pages/mcp-connections.jsx';
@@ -51,6 +52,7 @@ function WorkflowRoutes({ can }) {
           <Route index element={can.super || can.hr ? <Navigate to="/overview" replace /> : <MyWork />} />
           <Route path="my-work" element={guard(can.hr, <MyWork />)} />
           <Route path="daily-work" element={<DailyWork />} />
+          <Route path="work-distribution" element={guard(can.manage, <WorkDistribution />)} />
           <Route path="task-reminders" element={guard(can.manage, <TaskReminders />)} />
           <Route path="automations" element={<Automations />} />
           <Route path="overview" element={guard(can.manage || can.hr, <Overview />)} />

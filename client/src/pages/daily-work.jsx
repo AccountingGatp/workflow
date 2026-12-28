@@ -90,17 +90,32 @@ function ProjectPicker({ projects, selected, onSelect }) {
 }
 
 const savedRow = (entry, key = entry._id) => ({ ...entry, key, collapsed: true });
-const entryPayload = ({ _id, projectId, title, description, note, hours, status, priority, catalogId, workItemId, workflowTaskId, checklistChanges }) => ({
-  _id, projectId, title, description, note, hours, status, priority, catalogId, workItemId, workflowTaskId, checklistChanges,
+const entryPayload = ({ _id, projectId, title, description, note, hours, status, priority, catalogId, workItemId, workflowTaskId, checklistChanges, planId }) => ({
+  _id, projectId, title, description, note, hours, status, priority, catalogId, workItemId, workflowTaskId, checklistChanges, planId,
 });
+
+function newPlanRow(plan, data) {
+  const task = data.workItems.find(item => item.id === plan.workItemId);
+  const budget = data.catalog.find(b => b.workItemId === plan.workItemId || (b.projectId === plan.projectId && nameKey(b.title) === nameKey(plan.title)));
+  const cap = budget ? Math.min(24, budget.remainingHours) : 24;
+  return { key: `plan-${plan._id}`, planId: plan._id, assignedByName: plan.assignedByName, plannedHours: plan.hours,
+    projectId: plan.projectId, projectName: plan.projectName, workItemId: plan.workItemId, title: plan.title, description: plan.description || '',
+    status: task?.occurrence?.status === 'done' ? 'complete' : 'incomplete', priority: plan.priority || 'normal',
+    hours: plan.hours == null ? '' : Math.min(plan.hours, cap), workflowTaskId: task?.occurrenceDueToday ? task.occurrence?.id : undefined,
+    workflowStatus: task?.occurrence?.status, checklist: task?.occurrence?.checklist };
+}
+function initialRows(data) {
+  const saved = (data.submission?.entries || []).map(entry => savedRow(entry));
+  return [...saved, ...(data.plans || []).filter(p => !saved.some(row => row.planId === p._id)).map(p => newPlanRow(p, data))];
+}
 
 function DailyTaskCard({ entry, onOpen, children }) {
   const detailsId = useId();
 
-  return <article className="daily-entry" data-entry-key={entry.key}>
+  return <article className={`daily-entry ${entry.assignedByName ? 'daily-assigned-entry' : ''}`} data-entry-key={entry.key}>
     {entry.collapsed && <button className="daily-entry-summary" type="button" data-focus-summary
       aria-label={`Open ${entry.title} details`} aria-expanded="false" aria-controls={detailsId} onClick={onOpen}>
-      <span><strong>{entry.title}</strong><small className="muted">{entry.projectName}</small></span>
+      <span><strong>{entry.title}</strong><small className="muted">{entry.projectName}</small>{entry.assignedByName && <small className="assigned-by">Assigned by {entry.assignedByName}</small>}</span>
       <span className="mono">{hours(entry.hours)} h</span>
       <Badge cls={entry.priority === 'high' ? 'b-danger' : 'b-primary'}>{entry.priority}</Badge>
       <ChevronDown size={16} aria-hidden="true" />
@@ -111,7 +126,8 @@ function DailyTaskCard({ entry, onOpen, children }) {
 
 function EntryEditor({ date, data }) {
   const [submission, setSubmission] = useState(data.submission);
-  const [rows, setRows] = useState(() => (data.submission?.entries || []).map((entry) => savedRow(entry)));
+  const [rows, setRows] = useState(() => initialRows(data));
+  const [plans, setPlans] = useState(data.plans || []);
   const [catalog, setCatalog] = useState(data.catalog);
   const [project, setProject] = useState('');
   const [taskSearch, setTaskSearch] = useState('');
@@ -205,7 +221,7 @@ function EntryEditor({ date, data }) {
   function add(item, saveImmediately = false) {
     const source = data.projects.find((entry) => entry._id === item.projectId);
     const plannedHours = assignedHours(item);
-    if (!source || inFlight.current || atLimit || plannedHours === 0) return;
+    if (!source || inFlight.current || atLimit || plannedHours === 0 || plans.some(p => p.workItemId === item.id)) return;
     const occurrence = item.occurrence;
     const key = crypto.randomUUID();
     const row = {
@@ -228,7 +244,14 @@ function EntryEditor({ date, data }) {
     const request = ++availabilityRequest.current;
     try {
       const day = await api(`${root}/day/${date}`);
-      if (availabilityRequest.current === request) setCatalog(day.catalog);
+      if (availabilityRequest.current === request) {
+        setCatalog(day.catalog);
+        setPlans(day.plans || []);
+        if (!inFlight.current) setRows(old => {
+          const newPlans = (day.plans || []).filter(p => !old.some(row => row.planId === p._id || (row.projectId === p.projectId && row.workItemId === p.workItemId)));
+          return newPlans.length ? [...old, ...newPlans.map(p => newPlanRow(p, day))] : old;
+        });
+      }
     } catch { /* Keep the current balance visible if the connection drops. */ }
   }, [date]);
   useEffect(() => {
@@ -330,12 +353,15 @@ function EntryEditor({ date, data }) {
   ].filter((item) => {
     const picked = rows.some((row) => row.projectId === item.projectId &&
       (row.catalogId === item.id || row.workItemId === item.id || (!row.catalogId && !row.workItemId && nameKey(row.title) === nameKey(item.title))));
-    return !picked && assignedHours(item) !== 0;
+    return !picked && !plans.some(p => p.workItemId === item.id) && assignedHours(item) !== 0;
   });
 
+  const assigned = rows.filter(row => row.assignedByName);
+  const plannedTotal = plans.reduce((sum, p) => sum + (p.hours || 0), 0);
   return <div className="daily-entry-layout">
     <section className="card daily-card daily-project-picker" aria-labelledby="daily-project-heading">
       <div className="row-wrap daily-header"><h2 id="daily-project-heading">Daily entry</h2><Badge cls="b-primary">{data.memberName}</Badge></div>
+      {!!plans.length && <div className="daily-plan-summary"><div className="row-wrap"><Badge cls="b-primary">Assigned work</Badge><strong>{plans.length} tasks</strong></div><p>{hours(plannedTotal)} h planned · Add any additional work below.</p></div>}
       <ProjectPicker projects={data.projects} selected={selected} onSelect={chooseProject} />
       {selected && suggestions.length > 0 && <button type="button" className="btn btn-ghost btn-sm daily-open-suggestions"
         onClick={() => chooseProject('')}>View suggestions</button>}
@@ -384,7 +410,7 @@ function EntryEditor({ date, data }) {
                 {!item.canLog && <span className="small muted">Assigned to another employee</span>}
               </div>
               <button type="button" className="btn btn-tonal btn-sm" aria-label={`Add ${item.title}`}
-                disabled={!item.canLog || busy || atLimit || remaining === 0} onClick={() => add(item)}>
+                disabled={!item.canLog || busy || atLimit || remaining === 0 || plans.some(p => p.workItemId === item.id)} onClick={() => add(item)}>
                 <Plus size={15} /> Add
               </button>
             </li>;
@@ -406,6 +432,7 @@ function EntryEditor({ date, data }) {
           <output aria-label="Total hours" aria-live="polite">
             <Badge cls="b-primary">{date === today() ? 'Today’s total' : 'Total'} <span className="mono">{totalHours(rows)} h</span></Badge>
           </output>
+          {assigned.length > 0 && <Badge cls="b-primary">{assigned.length} assigned</Badge>}
           {pendingCount > 1 && <button type="button" className="btn btn-outline btn-sm" disabled={!!busy} onClick={saveAll}>
             {busy === 'all' ? 'Saving…' : `Keep drafts (${pendingCount})`}
           </button>}
@@ -441,7 +468,9 @@ function EntryEditor({ date, data }) {
           const customEdit = original && !original.catalogId && !original.workItemId && !task &&
             nameKey(original.title) !== 'review' && nameKey(row.title) !== 'review' &&
             !data.workItems.some((item) => item.projectId === row.projectId && nameKey(item.title) === nameKey(row.title));
-          const maxHours = original && !customEdit ? original.hours : task ? Math.min(24, remaining) : 24;
+          const planned = plans.find(p => p._id === row.planId);
+          const normalMax = original && !customEdit ? original.hours : task ? Math.min(24, remaining) : 24;
+          const maxHours = planned?.hours != null ? Math.min(normalMax, planned.hours) : normalMax;
           const hintId = `hours-limit-${row.key}`;
           return <DailyTaskCard key={row.key} entry={row} onOpen={() => {
             newEntry.current = row.key;
@@ -450,6 +479,7 @@ function EntryEditor({ date, data }) {
             <form onSubmit={(event) => { event.preventDefault(); saveRows([row]); }}>
               <fieldset className="daily-entry-fields" disabled={!!busy}>
                 <span className="small muted daily-row-project">{row.projectName}</span>
+                {row.assignedByName && <div className="assigned-by">Assigned by {row.assignedByName}</div>}
                 <div className="daily-task-heading">
                   <div className="stack daily-task-name">
                     {linked ? <>
@@ -461,14 +491,14 @@ function EntryEditor({ date, data }) {
                         onChange={(event) => update(row.key, { title: event.target.value })} />
                     </label>}
                   </div>
-                  <button type="button" className="btn btn-ghost icon-btn daily-task-remove" aria-label={`Remove ${row.title || 'task'}`} title="Remove task"
-                    onClick={() => saveRows([row], { remove: true })}><Trash2 size={17} /></button>
+                  {!row.planId && <button type="button" className="btn btn-ghost icon-btn daily-task-remove" aria-label={`Remove ${row.title || 'task'}`} title="Remove task"
+                    onClick={() => saveRows([row], { remove: true })}><Trash2 size={17} /></button>}
                 </div>
                 <div className="daily-entry-grid">
                   <div className="field">
                     <label htmlFor={`hours-${row.key}`}>Hours</label>
                     <input id={`hours-${row.key}`} className="input" type="number" min="0" max={maxHours} step="0.01" required value={row.hours}
-                      aria-describedby={original || task || row.hoursAdjusted ? hintId : undefined}
+                      aria-describedby={original || task || planned || row.hoursAdjusted ? hintId : undefined}
                       data-entry-focus={!!row.title || undefined}
                       onFocus={(event) => event.target.select()}
                       onChange={(event) => {
@@ -476,10 +506,10 @@ function EntryEditor({ date, data }) {
                         const hoursAdjusted = valueAsNumber > maxHours;
                         update(row.key, { hours: hoursAdjusted ? String(maxHours) : value, hoursAdjusted });
                       }} />
-                    {(original || task || row.hoursAdjusted) && <span id={hintId} className="hint" aria-live="polite">
+                    {(original || task || planned || row.hoursAdjusted) && <span id={hintId} className="hint" aria-live="polite">
                       {row.hoursAdjusted ? `Adjusted to ${hours(maxHours)} h.` : original
                         ? `Up to ${hours(maxHours)} h${customEdit ? '' : ' · Saved time can only be reduced'}`
-                        : `Up to ${hours(maxHours)} h · ${task.period}${task.review ? ' · across projects' : ''}`}
+                        : `Up to ${hours(maxHours)} h${planned?.hours != null ? ' · Assigned allocation' : task ? ` · ${task.period}${task.review ? ' · across projects' : ''}` : ''}`}
                     </span>}
                   </div>
                   <div className="field"><label htmlFor={`priority-${row.key}`}>Priority</label>

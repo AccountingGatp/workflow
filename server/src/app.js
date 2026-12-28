@@ -8,6 +8,7 @@ import authRoutes from './routes/auth.js';
 import peopleRoutes, { updatePersonLeave } from './routes/people.js';
 import clientRoutes from './routes/clients.js';
 import dailyWorkRoutes from './daily-work/routes.js';
+import planningRoutes from './daily-work/planning.js';
 import { runDailyWorkJobs } from './daily-work/jobs.js';
 import taskReminderRoutes from './task-reminders/routes.js';
 import { runTaskReminders } from './task-reminders/jobs.js';
@@ -140,6 +141,7 @@ app.get('/api/cron/daily-work', cronAuth, async (_req, res) => {
   res.json({ ok: true });
 });
 app.use('/api/daily-work', requireAuth, dailyWorkRoutes);
+app.use('/api/work-distribution', requireAuth, planningRoutes);
 app.use('/api/task-reminders', requireAuth, taskReminderRoutes);
 
 app.use('/api/auth', authRoutes);
