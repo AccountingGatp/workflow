@@ -9,6 +9,7 @@ import { listProjects, createProject } from '../routes/projects.js';
 import { assignMasterTask, createMasterTask, listMasterTaskAssignees, setMasterTaskAutomation, withMasterAssignees } from '../routes/project-work.js';
 import { listDailyWork, listLeave, listMasterTasks, withTaskAutomation } from './reads.js';
 import { dateValue } from '../daily-work/dates.js';
+import { confirmWorkDistribution } from '../daily-work/planning.js';
 import { automationCode as codeForTask, automationCodes } from '../services/task-automation.js';
 import { reminderStatuses } from '../task-reminders/model.js';
 import {
@@ -165,6 +166,12 @@ const tools = [
       const [item] = await withMasterAssignees([masterTask.toObject()]);
       return { masterTask: { ...item, automationCode: codeForTask(masterTask) } };
     },
+  },
+  {
+    name: 'create_work_distribution', title: 'Assign mandatory dated or recurring Daily Work', write: true,
+    description: 'Assign existing project master tasks by exact ID to accessible employee accounts. One-time, every workday, weekly (1–6), or monthly (1–31). Date is the earliest start. Unfinished assignments carry forward. Sends one Slack message to the selected joined channel; notify=false saves without posting when the correct channel is not available. Obtain confirmation for target channel and ambiguous dates before writing.',
+    inputSchema: { project: id, channelId:z.string().regex(/^[CG][A-Z0-9]{8,31}$/).optional(), notify:z.boolean().optional(), rows:z.array(z.object({workItemId:id,memberId:id,date,hours:z.number().min(0.01).max(24).nullable().optional(),priority:priority.optional(),recurrence:z.enum(['once','daily','weekly','monthly','unscheduled']).optional(),weekday:z.number().int().min(1).max(6).optional(),monthDay:z.number().int().min(1).max(31).optional(),skipWeekend:z.boolean().optional()})).min(1).max(40) },
+    run: (user,{project,...body})=>confirmWorkDistribution(user,project,body),
   },
   {
     name: 'create_recurring_task', title: 'Create a recurring task template', write: true,

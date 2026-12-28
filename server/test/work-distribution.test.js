@@ -8,7 +8,7 @@ import { JWT_SECRET } from '../src/middleware/auth.js';
 import { Client, ClientAssignment, ClientProject, ClientPermission, ProjectWorkItem, User } from '../src/models/index.js';
 import { dailyModels } from '../src/daily-work/models.js';
 import { clock, shiftDate } from '../src/daily-work/dates.js';
-import { attachPlan, assignmentText, planDate, planHours, planKey } from '../src/daily-work/planning.js';
+import { attachPlan, assignmentText, planDate, planHours, planKey, nextDue, scheduleSpec, plansForDay } from '../src/daily-work/planning.js';
 import { reviewPastedRows } from '../../client/src/work-distribution-import.js';
 
 test('plan helpers validate dates, blank hours, immutable attribution and safe Slack mentions', () => {
@@ -26,11 +26,20 @@ test('plan helpers validate dates, blank hours, immutable attribution and safe S
   assert.match(msg, /<@U123>/); assert.match(msg, /&lt;!channel&gt;/);
 });
 
+test('recurring calendar handles every workday, Monday, monthly and weekend rollover',()=>{
+  assert.equal(nextDue(scheduleSpec({recurrence:'weekly',weekday:1},'2026-12-29'),'2026-12-29'),'2027-01-04');
+  assert.equal(nextDue(scheduleSpec({recurrence:'daily'},'2027-01-03'),'2027-01-03'),'2027-01-04');
+  assert.equal(nextDue(scheduleSpec({recurrence:'monthly',monthDay:10},'2027-01-01'),'2027-01-01'),'2027-01-11');
+  assert.equal(nextDue(scheduleSpec({recurrence:'monthly',monthDay:3,skipWeekend:true},'2027-04-01'),'2027-04-01'),'2027-04-05');
+  assert.equal(nextDue(scheduleSpec({recurrence:'monthly',monthDay:31},'2027-02-02'),'2027-02-02'),'2027-03-01');
+  assert.throws(()=>scheduleSpec({recurrence:'weekly',weekday:0},'2027-01-01'));
+});
+
 test('Excel review resolves exact descriptions across renamed tasks and never guesses employees or monthly dates', () => {
   const tasks = [{ _id: 'a', title: 'Payment - reports', description: 'Download report\nAutomation per master list: NA', eligible: ['employee'] },{ _id: 'b', title: 'Payment', description: 'Process payment', eligible: ['employee'] }];
   const people = [{ _id: 'employee', name: 'Ridhi', email: 'ridhi@example.test' }];
   const rows = reviewPastedRows('Task\tDescription\tFrequency\tTime\tAssigned To\tDay\nPayment\tDownload report\tWeekly\t0.5\tridhi@example.test\tMonday\nPayment\tProcess payment\tMonthly\t\tRidhdhi\t5th of month',tasks,people,'2026-12-28');
-  assert.deepEqual(rows.map(p => [p.workItemId,p.memberId,p.date,p.hours]), [['a','employee','2026-12-28','0.5'],['b','','','']]);
+  assert.deepEqual(rows.map(p => [p.workItemId,p.memberId,p.date,p.hours]), [['a','employee','2026-12-28','0.5'],['b','','2026-12-28','']]);
   const unlabeled = reviewPastedRows('Task\tDescription\tTime\tAssigned To\tTarget Date\t\nPayment\tProcess payment\t0.5\tRidhi\t\tFriday',tasks,people,'2026-12-28');
   assert.equal(unlabeled[0].date,'2027-01-01');
 });
@@ -99,10 +108,40 @@ test('dated assignments remain separate until employee submits, honour access an
       await request(employee,`/daily-work/day/${date}`,'PUT',{entries:[{...entry,hours:2}]},400);
       const draft=await request(employee,`/daily-work/day/${date}`,'PUT',{entries:[{...entry,assignedByName:'Forged'}]}); assert.equal(draft.entries[0].assignedByName,'Anjali');
       await request(employee,`/daily-work/day/${date}/slack`,'POST',{version:draft.version},400);
-      const saved=await request(employee,`/daily-work/day/${date}`,'PUT',{version:draft.version,entries:[...draft.entries,{projectId:secondPlan.projectId,workItemId:secondPlan.workItemId,planId:secondPlan._id,title:secondPlan.title,hours:0.5,priority:'normal',status:'incomplete'},{projectId:generalProject._id,title:'Self-selected work',hours:3,priority:'normal',status:'incomplete'}]});
+      const saved=await request(employee,`/daily-work/day/${date}`,'PUT',{version:draft.version,entries:[...draft.entries,{projectId:secondPlan.projectId,workItemId:secondPlan.workItemId,planId:secondPlan._id,title:secondPlan.title,hours:0.5,priority:'high',status:'incomplete'},{projectId:generalProject._id,title:'Self-selected work',hours:3,priority:'normal',status:'incomplete'}]});
       await request(employee,`/daily-work/day/${date}/slack`,'POST',{version:saved.version});
       assert.equal(messages.at(-1).channel,'C123456789'); assert.match(messages.at(-1).text,/Assigned by: Anjali/); assert.match(messages.at(-1).text,/Self-selected work/); assert.match(messages.at(-1).text,/4.5 hours total/);
     }
+    if(date===clock().date) {
+      const existingPlan = (await models.PlannedWork.find({memberId:String(employee._id)}).lean())[0];
+      const recurringMaster = await ProjectWorkItem.create({client:client._id,project:project._id,title:'Carry forward',frequency:'As needed'});
+      const prior=shiftDate(date,-2);
+      const { _id,createdAt,updatedAt,__v,...details }=existingPlan;
+      const planId=planKey(String(employee._id),prior,String(recurringMaster._id));
+      await models.PlannedWork.create({...details,_id:planId,workItemId:String(recurringMaster._id),title:'Carry forward',date:prior,hours:1,recurrence:'daily'});
+      const carried=await plansForDay(models,String(employee._id),date,[existingPlan.projectId]);
+      assert.ok(carried.some(p=>p._id===planId&&p.carriedForward));
+      await request(manager,`/work-distribution/assignments/${planId}/status`,'PATCH',{status:'complete'});
+      const done=await plansForDay(models,String(employee._id),date,[existingPlan.projectId]);assert.ok(!done.some(p=>p._id===planId));
+      const previous=shiftDate(date,-1);
+      await models.PlannedWork.updateOne({_id:planId},{$set:{completedDate:previous}});
+      const next=await plansForDay(models,String(employee._id),date,[existingPlan.projectId]);
+      assert.ok(next.some(p=>p.seriesId===planId));
+      const duplicate=await plansForDay(models,String(employee._id),date,[existingPlan.projectId]);
+      assert.equal(duplicate.filter(p=>p.seriesId===planId).length,1);
+    }
+    const manual=await request(manager,root+'/master-task','POST',{title:'New project task',description:'Saved from distribution',frequency:'As needed',hours:1});
+    const manualAgain=await request(manager,root+'/master-task','POST',{title:'New project task',description:'Saved from distribution',frequency:'As needed',hours:1});
+    assert.equal(manual._id,manualAgain._id);
+    const unscheduled={workItemId:manual._id,memberId:String(employee._id),date,hours:1,recurrence:'unscheduled',priority:'normal'};
+    const beforeMessages=messages.length;
+    const pending=await request(manager,root+'/confirm','POST',{rows:[unscheduled],notify:false});
+    assert.equal(pending.created,1);assert.equal(pending.assignments[0].delivery,'unconfigured');assert.equal(messages.length,beforeMessages);
+    assert.ok(!(await request(employee,`/work-distribution/mine?date=${date}`)).assignments.some(p=>p.workItemId===manual._id));
+    const scheduled=await request(manager,root+'/confirm','POST',{rows:[{...unscheduled,recurrence:'weekly',weekday:new Date(date).getUTCDay()}],notify:false});
+    assert.equal(scheduled.created,1);assert.ok((await models.PlannedWork.findById(pending.assignments[0]._id)).supersededAt);
+    const self=await request(manager,root+'/confirm','POST',{rows:[{...unscheduled,memberId:String(manager._id),recurrence:'unscheduled'}],notify:false});
+    assert.equal(self.created,1);
     const untouched=await ProjectWorkItem.findById(master._id).lean(); assert.equal(untouched.weeklyHours,'2'); assert.equal(untouched.notes,'Existing SOP');
   } finally { globalThis.fetch=realFetch; if(server) await new Promise(resolve=>server.close(resolve)); await mongoose.disconnect(); await db.stop(); }
 });
