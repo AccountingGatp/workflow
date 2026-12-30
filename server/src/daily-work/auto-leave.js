@@ -27,8 +27,24 @@ const rosterNames = {
   'sahil.sanjay@gatpsolutions.com': 'Sahil Sanjay Shingote',
   'sunil.p@gatpsolutions.com': 'Sunil Poojari',
   'simran.k@gatpsolutions.com': 'Simran Kaur',
+  'avtar.s@gatpsolutions.com':'Avtar Singh', 'ridhdhi.b@gatpsolutions.com':'Ridhdhi Bhatt',
+  'muskan.d@gatpsolutions.com':'Muskan Dureja', 'vijay.s@gatpsolutions.com':'Vijay Shelke',
+  'sathya.p@gatpsolutions.com':'Sathya Priya', 'ayush.b@gatpsolutions.com':'Ayush Bhardwaj',
+  'ankush@gatpsolutions.com':'Ankush Sorot', 'hitesh.g@gatpsolutions.com':'Hitesh Garg',
+  'palak@gatpsolutions.com':'Palak Soni', 'pradyumn.mishra@gatpsolutions.com':'Pradyumn Mishra',
 };
-const rosterNumbers = { 'kanchan.j@gatpsolutions.com': '56', 'neha.kashyap@gatpsolutions.com': '121' };
+// Zoho Employee View export, cross-checked against active Workflow email accounts.
+const rosterNumbers = {
+  'avtar.s@gatpsolutions.com':'131', 'ridhdhi.b@gatpsolutions.com':'130', 'muskan.d@gatpsolutions.com':'128',
+  'priyanshi.m@gatpsolutions.com':'123', 'neha.kashyap@gatpsolutions.com':'121', 'vijay.s@gatpsolutions.com':'118',
+  'sahil.sanjay@gatpsolutions.com':'109', 'sathya.p@gatpsolutions.com':'93', 'ayush.b@gatpsolutions.com':'83',
+  'pargat.s@gatpsolutions.com':'80', 'lakshi.w@gatpsolutions.com':'58', 'kanchan.j@gatpsolutions.com':'56',
+  'jaini.s@gatpsolutions.com':'49', 'ankush@gatpsolutions.com':'32', 'pooja@gatpsolutions.com':'31',
+  'hitesh.g@gatpsolutions.com':'07', 'palak@gatpsolutions.com':'06', 'sunil.p@gatpsolutions.com':'19',
+  'simran.k@gatpsolutions.com':'13', 'mansi.j@gatpsolutions.com':'04', 'krupali.s@gatpsolutions.com':'18',
+  'anjali@gatpsolutions.com':'11', 'ridhi.j@gatpsolutions.com':'08', 'pradyumn.mishra@gatpsolutions.com':'15',
+};
+const canonicalEmployeeNumber = value => String(value || '').replace(/^0+(?=\d)/,'');
 const mappingFields = (person, override) => {
   const email = normalize(person.email);
   return {
@@ -63,8 +79,9 @@ export function validateNameMappings(value, people, previous = []) {
       names.set(name, row.id);
     }
     if (row.employeeNumber) {
-      if (numbers.has(row.employeeNumber) && numbers.get(row.employeeNumber) !== row.id) throw new HttpError(400, 'Duplicate Zoho employee ID: ' + row.employeeNumber);
-      numbers.set(row.employeeNumber, row.id);
+      const key=canonicalEmployeeNumber(row.employeeNumber);
+      if (numbers.has(key) && numbers.get(key) !== row.id) throw new HttpError(400, 'Duplicate Zoho employee ID: ' + row.employeeNumber);
+      numbers.set(key, row.id);
     }
   }
   return merged;
@@ -96,8 +113,9 @@ export function matchPerson(name, people, overrides = [], employeeNumber = '') {
   });
   if (exact.length !== 1) return null;
   const person = exact[0], row = mappings.get(String(person._id));
-  if (employeeNumber && row.employeeNumber && row.employeeNumber !== employeeNumber) return null;
-  if (employeeNumber && [...mappings.values()].some(other => other.id !== row.id && other.employeeNumber === employeeNumber)) return null;
+  const key=canonicalEmployeeNumber(employeeNumber);
+  if (key && row.employeeNumber && canonicalEmployeeNumber(row.employeeNumber) !== key) return null;
+  if (key && [...mappings.values()].some(other => other.id !== row.id && canonicalEmployeeNumber(other.employeeNumber) === key)) return null;
   return person;
 }
 export function analyzeMessages(messages, date, people, sourceId = '', overrides = []) {

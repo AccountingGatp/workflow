@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { CalendarDays, RefreshCw } from 'lucide-react';
+import { CalendarDays, Pencil, RefreshCw } from 'lucide-react';
 import { api, useApi, useToast } from '../lib.jsx';
 import { Badge, ErrorBox, Skeleton } from '../ui.jsx';
 
@@ -18,6 +18,7 @@ function LeaveEditor({ initial }) {
   const [preview, setPreview] = useState(null);
   const [mappingRows, setMappingRows] = useState(initial.nameMappings || []);
   const [mappingOpen, setMappingOpen] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const [mappingSearch, setMappingSearch] = useState('');
   const mappingChanged = JSON.stringify(mappingRows) !== JSON.stringify(view.nameMappings || []);
   const visibleMappings = mappingRows.filter(row => [row.name,row.email,row.zohoName,row.employeeNumber].join(' ').toLowerCase().includes(mappingSearch.trim().toLowerCase()));
@@ -30,6 +31,7 @@ function LeaveEditor({ initial }) {
     if (key === 'channelId') setPreview(null);
   };
   const changed = JSON.stringify(draft) !== JSON.stringify(view.settings);
+  const close = () => {setDraft(view.settings);setMappingRows(view.nameMappings || []);setMappingOpen(false);setMappingSearch('');setPreview(null);setError(null);setExpanded(false);};
   const options = [...new Map([...(preview?.sources || []), ...(draft.sourceId && !preview?.sources.some(s=>s.id===draft.sourceId) ? [{id:draft.sourceId,name:'Saved Zoho sender'}] : [])].map(s=>[s.id,s])).values()];
   async function action(kind) {
     setBusy(kind); setError(null);
@@ -56,25 +58,31 @@ function LeaveEditor({ initial }) {
       }
     } catch (e) {setError(e);} finally {setBusy('');}
   }
-  return <section className="card card-pad stack" style={{marginBottom:20}} aria-labelledby="automatic-leave-settings">
+  return <section className="card card-pad stack" aria-labelledby="automatic-leave-settings">
     <div className="row-wrap reminder-section-head">
       <div><h2 id="automatic-leave-settings" className="row"><CalendarDays size={18}/> Automatic leave detection</h2>
-        <p className="small muted">Read Zoho Flow leave notices in Slack. Only the specified IST date is marked on leave. No Slack messages are sent.</p></div>
-      <Badge cls={view.settings.enabled?'b-success':''}>{view.settings.enabled?'Enabled':'Disabled'}</Badge>
+        <p className="small muted">{view.settings.time} IST · {view.settings.sourceId?'Trusted sender configured':'Trusted sender not selected'} · {mappingRows.filter(row=>row.zohoName).length} mapped accounts</p></div>
+      <div className="row-wrap"><Badge cls={view.settings.enabled?'b-success':''}>{view.settings.enabled?'Enabled':'Disabled'}</Badge>
+      <button className="btn btn-sm" disabled={!!busy} aria-expanded={expanded} onClick={()=>expanded?close():setExpanded(true)}><Pencil size={14}/> {expanded?'Close editor':'Edit'}</button></div>
     </div>
+    {expanded && <>
     <ErrorBox error={error}/>
+    <p className="small muted">Reads Zoho Flow leave notices for the specified IST date. No Slack messages are sent.</p>
     {!view.tokenConfigured && <p className="form-note">The Workflow Slack token is not configured.</p>}
     <div className="grid grid-2">
       <label className="field">Slack #general channel ID<input className="input" value={draft.channelId} onChange={e=>set('channelId',e.target.value.trim())} disabled={!!busy}/></label>
       <label className="field">Read time (IST)<input className="input" type="time" step={300} min="08:45" max="09:35" value={draft.time} onChange={e=>set('time',e.target.value)} disabled={!!busy}/></label>
-      <label className="field">Trusted Zoho sender<select className="input" value={draft.sourceId} onChange={e=>set('sourceId',e.target.value)} disabled={!!busy}>
-        <option value="">Preview and select sender</option>{options.map(s=><option key={s.id} value={s.id}>{s.name} ({s.id})</option>)}</select></label>
+      <div className="field"><label htmlFor="trusted-zoho-sender">Trusted Zoho sender</label><div className="row-wrap">
+        <select id="trusted-zoho-sender" className="input" value={draft.sourceId} onChange={e=>set('sourceId',e.target.value)} disabled={!!busy || !options.length}>
+          <option value="">{options.length?'Choose the verified sender':'Preview required'}</option>{options.map(s=><option key={s.id} value={s.id}>{s.name} ({s.id})</option>)}</select>
+        <button type="button" className="btn btn-sm" disabled={!!busy || !view.tokenConfigured} onClick={()=>action('preview')}>{busy==='preview'?'Reading…':preview || draft.sourceId?'Preview Slack messages':'Find sender'}</button>
+      </div><span className="small muted">{!preview && !draft.sourceId?'Use Find sender to read Slack and discover the Zoho Flow app.':preview && !options.length?'Slack was checked, but no matching Zoho leave notice was found today.':options.length && !draft.sourceId?'Select the verified Zoho Flow sender, then save settings.':'Only messages from the selected app will be processed.'}</span></div>
       <label className="row"><input type="checkbox" role="switch" checked={draft.enabled} disabled={!!busy || !draft.sourceId} onChange={e=>set('enabled',e.target.checked)}/> Enable automatic leave</label>
     </div>
-    <p className="small muted">A second read runs ten minutes later, before the 10 AM report. Select the real Zoho Flow sender after previewing today's notices. Unmatched names require manual review.</p>
+    <p className="small muted">A second read runs ten minutes later, before the 10 AM report. If nobody is on leave today, the sender list may be empty. Unmatched names require manual review.</p>
     <div className="row-wrap">
-      <button className="btn" disabled={!!busy || !view.tokenConfigured} onClick={()=>action('preview')}>{busy==='preview'?'Reading…':'Preview Slack messages'}</button>
       <button className="btn btn-primary" disabled={!!busy || !changed} onClick={()=>action('save')}>{busy==='save'?'Saving…':'Save settings'}</button>
+      <button className="btn" disabled={!!busy} onClick={close}>Cancel</button>
       <div className="spacer"/>
       <button className="btn" disabled={!!busy || changed || !view.settings.enabled} onClick={()=>action('sync')}>{busy==='sync'?'Syncing…':'Sync today'}</button>
       <button className="btn" disabled={!!busy} onClick={()=>action('refresh')}><RefreshCw size={15}/> Refresh status</button>
@@ -110,5 +118,6 @@ function LeaveEditor({ initial }) {
       <div><strong>Detected today ({view.today?.matched?.length || 0})</strong><div className="small muted">{view.today?.matched?.map(p=>p.name).join(', ') || 'None'}</div></div>
       <div><strong>Unmatched names ({view.today?.unmatched?.length || 0})</strong><div className="small muted">{view.today?.unmatched?.join(', ') || 'None'}</div></div>
     </div>
+    </>}
   </section>;
 }

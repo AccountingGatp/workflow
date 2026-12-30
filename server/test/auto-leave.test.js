@@ -113,3 +113,25 @@ test('editable mappings are exact, validated and leave unrelated stored entries 
   assert.throws(()=>validateNameMappings([{id:'s',zohoName:'Another Name',employeeNumber:'121'}],roster),/Duplicate Zoho employee ID/);
   assert.throws(()=>validateNameMappings([{id:'unknown',zohoName:'Unknown',employeeNumber:''}],roster),/valid Zoho/);
 });
+
+test('Zoho export IDs cover all 24 matching staff, preserve leading zeros, and never auto-add unmatched people',()=>{
+  const expected = {
+    'avtar.s':'131','ridhdhi.b':'130','muskan.d':'128','priyanshi.m':'123','neha.kashyap':'121','vijay.s':'118',
+    'sahil.sanjay':'109','sathya.p':'93','ayush.b':'83','pargat.s':'80','lakshi.w':'58','kanchan.j':'56',
+    'jaini.s':'49','ankush':'32','pooja':'31','hitesh.g':'07','palak':'06','sunil.p':'19','simran.k':'13','mansi.j':'04',
+    'krupali.s':'18','anjali':'11','ridhi.j':'08','pradyumn.mishra':'15',
+  };
+  const roster=Object.keys(expected).map(email=>({_id:email,name:email,email:email+'@gatpsolutions.com'}));
+  const rows=buildNameMappings(roster);
+  assert.equal(rows.length,24);
+  for (const row of rows) {
+    assert.equal(row.employeeNumber,expected[row.id]);
+    assert.equal(matchPerson(row.zohoName,roster,[],String(Number(row.employeeNumber)))?._id,row.id);
+    assert.equal(matchPerson(row.zohoName,roster,[],'999'),null);
+  }
+  assert.equal(matchPerson('Divya Kumari',roster,[],'55'),null);
+  assert.equal(matchPerson('Pushpendra Singh',roster,[],'90'),null);
+  assert.equal(matchPerson('Palak Soni',roster,[],'6')?._id,'palak');
+  assert.throws(()=>validateNameMappings([{id:'ridhi.j',zohoName:'Ridhi Jain',employeeNumber:'6'}],roster),/Duplicate Zoho employee ID/);
+  assert.equal(buildNameMappings(roster,[{id:'palak',zohoName:'Palak Soni',employeeNumber:'600'}]).find(p=>p.id==='palak').employeeNumber,'600');
+});
