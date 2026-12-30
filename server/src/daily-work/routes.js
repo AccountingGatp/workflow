@@ -20,7 +20,7 @@ import { loadEntryAutomation } from '../services/task-automation.js';
 import { hubstaff, hubstaffConfigured } from './hubstaff.js';
 import { defaultStatusReminder, parseStatusReminder, statusRemindersWithDelivery, statusScheduleRevision, shortfallSettingsView, saveShortfallSettings } from './settings.js';
 
-import { leaveSettingsView, saveLeaveSettings, previewLeave, getLeaveSettings, syncLeave, validateLeaveSettings } from './auto-leave.js';
+import { leaveSettingsView, saveLeaveSettings, previewLeave, getLeaveSettings, syncLeave, validateLeaveSettings, saveLeaveNameMappings } from './auto-leave.js';
 
 const r = Router();
 const dailyEntryLimit = 40;
@@ -73,8 +73,11 @@ r.get('/settings/automatic-leave', route(async (_req, res, models) => {
 r.put('/settings/automatic-leave', route(async (req, res, models) => {
   res.json(await saveLeaveSettings(models, req.body));
 }, true));
-r.post('/settings/automatic-leave/preview', route(async (req, res) => {
-  res.json(await previewLeave(validateLeaveSettings({ ...req.body, enabled: false })));
+r.put('/settings/automatic-leave/name-mappings', route(async (req, res, models) => {
+  res.json(await saveLeaveNameMappings(models, req.body.mappings));
+}, true));
+r.post('/settings/automatic-leave/preview', route(async (req, res, models) => {
+  res.json(await previewLeave(models, validateLeaveSettings({ ...req.body, enabled: false })));
 }, true));
 r.post('/settings/automatic-leave/sync', route(async (_req, res, models) => {
   res.json(await syncLeave(models, await getLeaveSettings(models)));

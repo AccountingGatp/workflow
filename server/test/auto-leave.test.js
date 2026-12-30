@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyDetectedLeave, parseLeaveLines, analyzeMessages, matchPerson, scheduledLeaveSlot, validateLeaveSettings, readLeaveMessages, defaults } from '../src/daily-work/auto-leave.js';
+import { applyDetectedLeave, parseLeaveLines, analyzeMessages, matchPerson, buildNameMappings, validateNameMappings, scheduledLeaveSlot, validateLeaveSettings, readLeaveMessages, defaults } from '../src/daily-work/auto-leave.js';
 const date = '2026-12-30';
 const now = new Date(date+'T08:50:00+05:30');
 const ts = String(Date.parse(date+'T08:45:00+05:30')/1000);
@@ -69,4 +69,47 @@ test('day-only upsert preserves manual leave and respects manual activation on r
   assert.equal(ledger.length,3);
   await applyDetectedLeave(Leave,date,detected,ledger,session);
   assert.equal(writes.length,1);
+});
+
+test('all supplied shortened names resolve against current Workflow account names and emails',()=>{
+  const names = [
+    ['Anjali','anjali','Anjali Saluja'],['Jaini','jaini.s','Jaini Soni'],
+    ['Kanchan','kanchan.j','Kanchan Jaingaria'],['Krupali','krupali.s','Krupali Shah'],
+    ['Lakshi','lakshi.w','Lakshi Wadhwa'],['Mansi','mansi.j','Mansi Jain'],
+    ['Neha','neha.kashyap','Neha Kashyap'],['Pargat','pargat.s','Pargat Singh'],
+    ['Pooja','pooja','Pooja Kasera'],['Priyanshi','priyanshi.m','Priyanshi Mandliya'],
+    ['Ridhi','ridhi.j','Ridhi Jain'],['Sahil','sahil.sanjay','Sahil Sanjay Shingote'],
+    ['Sunil P','sunil.p','Sunil Poojari'],
+    ['Ankush Sorot','ankush','Ankush Sorot'],['Avtar Singh','avtar.s','Avtar Singh'],
+    ['Ayush Bhardwaj','ayush.b','Ayush Bhardwaj'],['Hitesh Garg','hitesh.g','Hitesh Garg'],
+    ['Muskan Dureja','muskan.d','Muskan Dureja'],['Palak Soni','palak','Palak Soni'],
+    ['Pradyumn Mishra','pradyumn.mishra','Pradyumn Mishra'],['Ridhdhi Bhatt','ridhdhi.b','Ridhdhi Bhatt'],
+    ['Sathya Priya','sathya.p','Sathya Priya'],['Vijay Shelke','vijay.s','Vijay Shelke'],
+  ];
+  const roster=names.map(([name,email],i)=>({_id:'person-'+i,name,email:email+'@gatpsolutions.com'}));
+  for(const [i,[,,name]] of names.entries()) assert.equal(matchPerson(name,roster)?._id,'person-'+i,name);
+  assert.equal(buildNameMappings(roster).length,23);
+  assert.equal(matchPerson('Ridhi Jain',roster)?.name,'Ridhi');
+  assert.equal(matchPerson('Ridhdhi Bhatt',roster)?.name,'Ridhdhi Bhatt');
+  assert.equal(matchPerson('Ridhi Bhatt',roster),null);
+});
+test('Neha short account and known employee IDs match, mismatch or collision is rejected',()=>{
+  const roster=[{_id:'k',name:'Kanchan',email:'kanchan.j@gatpsolutions.com'},{_id:'n',name:'Neha',email:'neha.kashyap@gatpsolutions.com'}];
+  assert.deepEqual(analyzeMessages([message(k),message(n)],date,roster,bot).matched.map(p=>p.id),['k','n']);
+  assert.equal(matchPerson('Neha Kashyap',roster,[],'56'),null);
+  assert.equal(matchPerson('Kanchan Jaingaria',roster,[],'121'),null);
+  assert.equal(matchPerson('Neha Kashyap',roster,[],'121')?._id,'n');
+});
+test('editable mappings are exact, validated and leave unrelated stored entries untouched',()=>{
+  const roster=[...people,{_id:'s',name:'Simran',email:'simran.k@gatpsolutions.com'}];
+  assert.equal(buildNameMappings(roster).find(p=>p.id==='s').zohoName,'');
+  assert.equal(matchPerson('Simran Unknown',roster),null);
+  const previous=[{id:'inactive',zohoName:'Previous employee',employeeNumber:'777'}];
+  const overrides=validateNameMappings([{id:'s',zohoName:'Example Verified Name',employeeNumber:'200'}],roster,previous);
+  assert.equal(overrides.length,2);
+  assert.equal(matchPerson('Example Verified Name',roster,overrides,'200')?._id,'s');
+  assert.equal(matchPerson('Example Verified Name',roster,overrides,'201'),null);
+  assert.throws(()=>validateNameMappings([{id:'s',zohoName:'Neha Kashyap',employeeNumber:''}],roster),/Duplicate employee name/);
+  assert.throws(()=>validateNameMappings([{id:'s',zohoName:'Another Name',employeeNumber:'121'}],roster),/Duplicate Zoho employee ID/);
+  assert.throws(()=>validateNameMappings([{id:'unknown',zohoName:'Unknown',employeeNumber:''}],roster),/valid Zoho/);
 });
