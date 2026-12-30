@@ -40,6 +40,7 @@ function PersonalWorkCalendar() {
   }, [reload]);
   const byDate = new Map((response.data?.days || []).map(d => [d.date, d.assignments]));
   const assignments = byDate.get(date) || [];
+  const holidayByDate = new Map((response.data?.days || []).filter(d=>d.holiday).map(d=>[d.date,d.holiday]));
   const changeWeek = offset => {
     const next = shift(week, offset);
     setWeek(next);
@@ -56,7 +57,7 @@ function PersonalWorkCalendar() {
       <div className="distribution-days" role="group" aria-label="Workday">{days.map((day,i)=>{
         const d=shift(week,i), items=byDate.get(d);
         return <button key={d} className={`distribution-day ${weekday===i?'selected':''}`} aria-pressed={weekday===i} disabled={d>maxDate} onClick={()=>setWeekday(i)}>
-          <strong>{day}{d===current?' · Today':''}</strong><span>{shortDate(d)}</span><small>{items ? `${items.length} assigned` : d>maxDate?'Unavailable':response.loading?'Loading…':'—'}</small>
+          <strong>{day}{d===current?' · Today':''}</strong><span>{shortDate(d)}</span><small>{holidayByDate.has(d) ? holidayByDate.get(d).name : items ? `${items.length} assigned` : d>maxDate?'Unavailable':response.loading?'Loading…':'—'}</small>
         </button>;
       })}</div>
     </div>
@@ -65,6 +66,7 @@ function PersonalWorkCalendar() {
       <div className="card-head row-wrap"><div><h3>{days[weekday]} · {shortDate(date)} {date.slice(0,4)}</h3><p className="small muted">{assignments.length} assigned · {clockHours(assignments)} h planned</p></div><div className="spacer"/>
         <Link className="btn btn-outline btn-sm" to={`/daily-work?date=${date}`}>{date>current?'Preview Daily Work':'Open Daily Work'}</Link>
       </div>
+      {holidayByDate.has(date) && <p className="small muted card-pad">{holidayByDate.get(date).name} — company holiday. Pending assignments carry forward.</p>}
       {date>current && <p className="small muted card-pad personal-calendar-hint">Unfinished tasks may carry forward. Future work can change when tasks are completed.</p>}
       {response.loading ? <Skeleton/> : response.error ? null : assignments.length ? <div className="table-wrap distribution-table"><table><thead><tr><th>Project</th><th>Task</th><th>Assigned by</th><th>Hours</th><th>Due date</th><th>Status</th></tr></thead><tbody>
         {assignments.map(p=><tr key={p._id}><td>{p.projectName}</td><td><strong>{p.title}</strong>{p.description&&<div className="small muted personal-task-description">{p.description}</div>}</td><td>{p.assignedByName}</td><td>{p.hours==null?'Not set':p.hours+' h'}</td><td>{shortDate(p.date)}{p.carriedForward&&!p.completed&&<div><Badge cls="b-warning">{date>current?'If still pending':'Carry-over'}</Badge></div>}</td><td><Badge cls={p.completed?'b-success':'b-warning'}>{p.completed?'Completed':'Pending'}</Badge></td></tr>)}

@@ -10,6 +10,7 @@ import { listClientWork, syncClientProjects } from './workflow-links.js';
 import { catalogAvailability, isReview, withClientBudgets } from './budgets.js';
 import { listSlackChannels, postSlack, slackPerson, slackChannelIdPattern } from './slack.js';
 import { leaveDates } from './leave.js';
+import { holidayCalendar, holidayDates, nextWorkingDate } from './holidays.js';
 
 const roles = ['super_admin', 'manager', 'admin'];
 const bad = (message) => { throw new HttpError(400, message); };
@@ -105,6 +106,8 @@ export async function plansForDay(models, memberId, date, projectIds, session, o
   const future = date > today;
   const source = options.source || await planSources(models, memberId, date, projectIds, session);
   const rows = source.rows.filter(p=>p.date<=date);
+  const holidays = options.holidays || await holidayDates(models);
+  const nonWorkingDay = holidays.has(date) || new Date(date).getUTCDay() === 0;
   const submissions = source.submissions.filter(s=>s.date<=date);
   const completion = new Map();
   for (const doc of submissions) for (const e of doc.entries) if (e.planId && e.status === 'complete') completion.set(e.planId, doc.date);
@@ -115,7 +118,7 @@ export async function plansForDay(models, memberId, date, projectIds, session, o
     const done = completed(latest);
     if (!done || done >= date) continue;
     const due = nextDue(root, shiftDate(done,1));
-    if (due > date || (!future && date !== today)) continue;
+    if (due > date || nonWorkingDay || (!future && date !== today)) continue;
     let _id = planKey(root.memberId,due,root.workItemId);
     const existing = await models.PlannedWork.findById(_id).session(session || null).lean();
     if(existing?.supersededAt) _id = createHash('sha256').update(root._id+':'+due+':'+root.updatedAt).digest('hex');
@@ -126,7 +129,7 @@ export async function plansForDay(models, memberId, date, projectIds, session, o
   }
   // On a historical date show its saved entries and open obligations as of that date.
   const loggedToday = new Set(submissions.filter(d => d.date === date).flatMap(d => d.entries.map(e => e.planId)));
-  return rows.filter(p => loggedToday.has(p._id) || !completed(p) || (options.includeCompleted && (p.date===date || completed(p)===date)))
+  return rows.filter(p => loggedToday.has(p._id) || (options.includeCompleted && completed(p)===date) || (!nonWorkingDay && (!completed(p) || (options.includeCompleted && (p.date===date || completed(p)===date)))))
     .map(p => ({ ...p, completed: !!completed(p), carriedForward: p.date < date }))
     .sort((a,b) => a.date.localeCompare(b.date));
 }
@@ -180,7 +183,9 @@ r.get('/mine/week', ah(async(req,res)=>{
   const source=await planSources(models,memberId,dates.at(-1),projectIds);
   const visible=await visiblePlanIds(req.user,source.rows);
   const scoped={...source,rows:source.rows.filter(visible)};
-  const days=await Promise.all(dates.map(async date=>({date,assignments:(await plansForDay(models,memberId,date,projectIds,null,{source:scoped,readOnly:true,includeCompleted:true})).map(personalPlan)})));
+  const calendar = await holidayCalendar(models);
+  const holidays = new Set(calendar.map(h=>h.date));
+  const days=await Promise.all(dates.map(async date=>({date,holiday:calendar.find(h=>h.date===date)||null,assignments:(await plansForDay(models,memberId,date,projectIds,null,{source:scoped,readOnly:true,includeCompleted:true,holidays})).map(personalPlan)})));
   res.json({days});
 }));
 r.use(requireRole(...roles));
@@ -278,11 +283,13 @@ export async function confirmWorkDistribution(user, projectId, { rows, channelId
     models.CatalogTask.find({ projectId: String(daily._id), archived: false }).lean(),
   ]);
   const users = await User.find({ _id: { $in: rows.map(row => id(row.memberId)) }, active: true, deletedAt: null, role: { $ne: 'super_admin' } }).lean();
+  const holidays = await holidayDates(models);
   for (const input of rows) {
     const start = dateValue(input.date);
     if(start < clock().date || start > shiftDate(clock().date,90)) bad('Choose a start date within the next 90 days');
     const schedule = scheduleSpec(input,start);
-    const date = schedule.recurrence==='unscheduled'?start:planDate(nextDue(schedule,start));
+    const due = nextDue(schedule,start);
+    const date = schedule.recurrence==='unscheduled'?start:planDate(holidays.has(due) ? nextWorkingDate(due, holidays, schedule.skipWeekend) : due);
     const person = users.find(p => String(p._id) === input.memberId);
     const task = masters.find(t => String(t._id) === input.workItemId);
     if (!person || !task || isReview(task.title)) bad('Choose an active employee and an existing project task');

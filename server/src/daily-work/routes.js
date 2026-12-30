@@ -14,6 +14,7 @@ import { canLogReview, catalogAvailability, catalogCollation, ensureReviewCatalo
 import { listClientWork, projectWorkflowStatuses, saveWorkflowEntry, syncClientProjects, validateCompletedEntries, validateLinkedCompletion } from './workflow-links.js';
 import { clock, dateValue, isStatusUpdateGraceDay, shiftDate } from './dates.js';
 import { missingSubmissionText, missingSubmissions } from './jobs.js';
+import { holidayCalendar, saveHoliday, removeHoliday } from './holidays.js';
 import { deliverSubmission, firstSlackDelivery, postSlack, submissionText, slackConfigured, slackConfirmed } from './slack.js';
 import { loadEntryAutomation } from '../services/task-automation.js';
 import { hubstaff, hubstaffConfigured } from './hubstaff.js';
@@ -63,6 +64,18 @@ const route = (handler, superOnly = false, ownWork = false) => ah(async (req, re
   const { models, scope } = await dailyContext(req.user);
   await handler(req, res, models, scope);
 });
+
+r.get('/settings/holidays', route(async (_req, res, models) => {
+  res.json({ holidays: await holidayCalendar(models) });
+}, true));
+
+r.put('/settings/holidays/:date', route(async (req, res, models) => {
+  res.json({ holidays: await saveHoliday(models, req.params.date, req.body.name) });
+}, true));
+
+r.delete('/settings/holidays/:date', route(async (req, res, models) => {
+  res.json({ holidays: await removeHoliday(models, req.params.date) });
+}, true));
 
 r.get('/settings/shortfall', route(async (_req, res, models) => {
   res.json(await shortfallSettingsView(models));
@@ -156,7 +169,7 @@ r.get('/day/:date', route(async (req, res, models, scope) => {
   const plans = (await plansForDay(models, memberId, date, projects.map(p => String(p._id))))
     .filter(p => workItems.some(item => item.id === p.workItemId));
   res.json({
-    date, entryLimit: dailyEntryLimit,
+    date, holiday: (await holidayCalendar(models, date))[0] || null, entryLimit: dailyEntryLimit,
     projects: projects.map((project) => ({
       ...project, clientName: names.get(project.clientId), canAddCustomTask: canLogCustomOnAnyVisibleProject(req.user),
     })),
@@ -504,8 +517,8 @@ r.post('/reports/slack', route(async (req, res, models, scope) => {
 
 r.get('/missing/:date', route(async (req, res, models, scope) => {
   const date = dateValue(req.params.date);
-  const { expected, missing } = await missingSubmissions(models, date, { scope });
-  res.json({ expected, missing: missing.map(({ id, name, shift, shiftStart }) => ({ id, name, shift, shiftStart })) });
+  const { expected, missing, holiday } = await missingSubmissions(models, date, { scope });
+  res.json({ expected, holiday, missing: missing.map(({ id, name, shift, shiftStart }) => ({ id, name, shift, shiftStart })) });
 }));
 
 async function missingSlackReport(models, inputDate) {
@@ -519,16 +532,17 @@ async function missingSlackReport(models, inputDate) {
 }
 
 r.get('/missing/:date/slack', route(async (req, res, models) => {
-  const { expected, missing, previewVersion } = await missingSlackReport(models, req.params.date);
+  const { expected, missing, previewVersion, holiday } = await missingSlackReport(models, req.params.date);
   res.json({
     expected, missing: missing.map(({ id, name, shiftStart }) => ({ id, name, shiftStart })),
-    previewVersion, slackEnabled: slackConfigured(),
+    previewVersion, holiday, slackEnabled: slackConfigured() && !holiday,
   });
 }, true));
 
 r.post('/missing/:date/slack', route(async (req, res, models) => {
   if (!slackConfigured()) throw new HttpError(503, 'Slack is not configured');
   const report = await missingSlackReport(models, req.params.date);
+  if (report.holiday) fail('This date is a company holiday. No submission reminder is required.');
   if (req.body.previewVersion !== undefined && req.body.previewVersion !== report.previewVersion) {
     throw new HttpError(409, 'The missing list changed. Review the refreshed list before sending.');
   }

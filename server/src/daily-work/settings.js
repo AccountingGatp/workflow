@@ -2,6 +2,7 @@ import { HttpError } from '../middleware/auth.js';
 import { clock } from './dates.js';
 import { User, slackUserIdPattern } from '../models/index.js';
 import { leaveOverlap } from './leave.js';
+import { isHoliday } from './holidays.js';
 
 export const validTime = (time) => typeof time === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
 export const statusScheduleRevision = 1;
@@ -125,7 +126,7 @@ export async function loadShortfallNotice(models, submission, member) {
     if (!settings.enabled || !member || !submission.entries.length ||
       (settings.excludeManagement && ['super_admin','manager'].includes(member.role))) return '';
     const total = submission.entries.reduce((sum, entry) => sum + Math.round(entry.hours * 100), 0);
-    if (total >= Math.round(settings.minimumHours * 100)) return '';
+    if (total >= Math.round(settings.minimumHours * 100) || (submission.date && await isHoliday(models, submission.date))) return '';
     const [recipient, onLeave] = await Promise.all([
       User.findOne({ ...activePerson, ...(settings.recipientId ? { _id: settings.recipientId } : { email: defaultRecipientEmail }) }).select('+slackUserId').lean(),
       settings.excludeLeave ? models.Leave.exists({ memberId: submission.memberId, ...leaveOverlap(submission.date, submission.date) }) : false,
