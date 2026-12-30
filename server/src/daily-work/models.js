@@ -43,7 +43,7 @@ const memberSchema = new Schema({
 }, timestamps);
 
 const leaveSchema = new Schema({
-  _id: String, memberId: text, date: text, period: Boolean, through: String,
+  _id: String, memberId: text, date: text, period: Boolean, through: String, source: String,
 }, timestamps);
 leaveSchema.index({ memberId: 1 }, {
   unique: true,
@@ -164,6 +164,16 @@ const holidaySchema = new Schema({
   _id: String, name: { type: String, maxlength: 100 }, deleted: { type: Boolean, default: false },
 }, timestamps);
 
+const autoLeaveSettingSchema = new Schema({
+  _id: String, enabled: Boolean, channelId: String, sourceId: String, time: String,
+}, timestamps);
+const autoLeaveRunSchema = new Schema({
+  _id: String, runId: String, leaseUntil: Date, slots: [String], state: String,
+  lastAttemptAt: Date, lastSuccessAt: Date, error: String,
+  matched: [{ _id: false, id: String, name: String }], unmatched: [String],
+}, timestamps);
+autoLeaveRunSchema.index({ lastSuccessAt: -1 });
+
 const budgetRevisionSchema = new Schema({ _id: String, revision: Number });
 const catalogInitialization = new WeakMap();
 
@@ -198,6 +208,8 @@ export async function dailyModels() {
     Member: model('DailyMember', memberSchema, 'members'),
     Leave: model('DailyLeave', leaveSchema, 'leave'),
     Holiday: model('DailyHoliday', holidaySchema, 'holidays'),
+    AutoLeaveSetting: model('AutoLeaveSetting', autoLeaveSettingSchema, 'auto_leave_settings'),
+    AutoLeaveRun: model('AutoLeaveRun', autoLeaveRunSchema, 'auto_leave_runs'),
     Submission: model('DailySubmission', submissionSchema, 'daily_submissions'),
     PlannedWork: model('DailyPlannedWork', plannedWorkSchema, 'planned_work'),
     DistributionSlack: model('DistributionSlack', distributionSlackSchema, 'distribution_slack_deliveries'),

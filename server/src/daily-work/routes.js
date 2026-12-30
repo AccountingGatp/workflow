@@ -20,6 +20,8 @@ import { loadEntryAutomation } from '../services/task-automation.js';
 import { hubstaff, hubstaffConfigured } from './hubstaff.js';
 import { defaultStatusReminder, parseStatusReminder, statusRemindersWithDelivery, statusScheduleRevision, shortfallSettingsView, saveShortfallSettings } from './settings.js';
 
+import { leaveSettingsView, saveLeaveSettings, previewLeave, getLeaveSettings, syncLeave, validateLeaveSettings } from './auto-leave.js';
+
 const r = Router();
 const dailyEntryLimit = 40;
 const canLogCustomOnAnyVisibleProject = (user) => user.role === 'admin';
@@ -64,6 +66,19 @@ const route = (handler, superOnly = false, ownWork = false) => ah(async (req, re
   const { models, scope } = await dailyContext(req.user);
   await handler(req, res, models, scope);
 });
+
+r.get('/settings/automatic-leave', route(async (_req, res, models) => {
+  res.json(await leaveSettingsView(models));
+}, true));
+r.put('/settings/automatic-leave', route(async (req, res, models) => {
+  res.json(await saveLeaveSettings(models, req.body));
+}, true));
+r.post('/settings/automatic-leave/preview', route(async (req, res) => {
+  res.json(await previewLeave(validateLeaveSettings({ ...req.body, enabled: false })));
+}, true));
+r.post('/settings/automatic-leave/sync', route(async (_req, res, models) => {
+  res.json(await syncLeave(models, await getLeaveSettings(models)));
+}, true));
 
 r.get('/settings/holidays', route(async (_req, res, models) => {
   res.json({ holidays: await holidayCalendar(models) });

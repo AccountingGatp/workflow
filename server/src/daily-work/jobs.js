@@ -2,6 +2,7 @@ import { dailyModels } from './models.js';
 import { projectWorkflowStatuses } from './workflow-links.js';
 import { roster } from './access.js';
 import { clock, shiftDate } from './dates.js';
+import { runAutomaticLeave } from './auto-leave.js';
 import { leaveDates } from './leave.js';
 import { holidayCalendar, holidayDates } from './holidays.js';
 import { dailySubmissionText, firstSlackDelivery, postSlack, retrySlack, slackConfigured, slackPerson, statusReminderText } from './slack.js';
@@ -151,6 +152,8 @@ export function reportSchedule(date, weekday, holidays) {
 export async function runDailyWorkJobs(now = new Date()) {
   if (!slackConfigured()) return;
   const models = await dailyModels();
+  // Isolate optional leave scanning from existing report delivery.
+  try { await runAutomaticLeave(models, now); } catch (error) { console.error('Automatic leave:', error.message); }
   const { date, time, weekday } = clock(now);
   const [configured, holidays] = await Promise.all([statusReminders(models), holidayDates(models, shiftDate(date, -1), date)]);
   await Promise.all(configured.flatMap((reminder) => {
