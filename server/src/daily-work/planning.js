@@ -8,7 +8,7 @@ import { dailyModels, withBudgetTransaction } from './models.js';
 import { clock, dateValue, shiftDate } from './dates.js';
 import { listClientWork, syncClientProjects } from './workflow-links.js';
 import { catalogAvailability, isReview, withClientBudgets } from './budgets.js';
-import { listSlackChannels, postSlack, slackPerson, slackChannelIdPattern } from './slack.js';
+import { listSlackChannels, postSlack, slackPerson, slackChannelIdPattern, assignmentSuperIds, suppressProjectChannel } from './slack.js';
 import { leaveDates } from './leave.js';
 import { holidayCalendar, holidayDates, nextWorkingDate } from './holidays.js';
 
@@ -76,10 +76,13 @@ export function assignmentText(rows, slackIds = new Map()) {
 export async function deliverPlans(models, ids, channelId, deliver = postSlack) {
   if (!ids.length) return;
   const sending = [];
+  const superIds = await assignmentSuperIds();
   for (const _id of ids) {
     const row = await models.PlannedWork.findOneAndUpdate({ _id, channelId, supersededAt:{$exists:false}, delivery: { $in: ['pending', 'failed'] } },
       { $set: { delivery: 'sending', deliveryAt: new Date() } }, { returnDocument: 'after' }).lean();
-    if (row) sending.push(row);
+    if (row && suppressProjectChannel(row,channelId,process.env.DAILY_WORK_SLACK_CHANNEL,superIds)) {
+      await models.PlannedWork.updateOne({_id,delivery:'sending'},{$set:{delivery:'suppressed'}});
+    } else if (row) sending.push(row);
   }
   if (!sending.length) return;
   const filter = { _id: { $in: sending.map(row => row._id) }, delivery: 'sending' };
@@ -246,12 +249,14 @@ r.get('/projects/:projectId', ah(async (req, res) => {
     for(const memberId of recurringMembers) await plansForDay(models,memberId,clock().date,[String(linkedDaily._id)]);
   }
   const assignments = await models.PlannedWork.find({ workflowProjectId: String(project._id), supersededAt:{$exists:false} }).sort('date memberName title').lean();
+  const superIds=assignments.length?await assignmentSuperIds():new Set();
   const ids=assignments.map(p=>p._id);
   const logged=ids.length ? await models.Submission.find({'entries.planId':{$in:ids}}).select('date memberId __v entries._id entries.planId entries.status').sort('date').lean() : [];
   const done=new Set(logged.flatMap(d=>d.entries.filter(e=>e.status==='complete').map(e=>e.planId)));
   const seenLogged=new Set(logged.flatMap(d=>d.entries.map(e=>e.planId)));
   for (const p of assignments) {
     p.completed=!!p.completedDate||done.has(p._id);p.logged=seenLogged.has(p._id);
+    p.projectSlackSuppressed=suppressProjectChannel(p,p.channelId,process.env.DAILY_WORK_SLACK_CHANNEL,superIds);
     const last=logged.filter(d=>d.entries.some(e=>e.planId===p._id)).at(-1);
     if(last) p.latestEntry={date:last.date,memberId:last.memberId,entryId:String(last.entries.find(e=>e.planId===p._id)._id),version:last.__v};
   }
@@ -308,8 +313,8 @@ export async function confirmWorkDistribution(user, projectId, { rows, channelId
       budgetById.set(_id, budget);
     }
     prepared.push({ _id, memberId: input.memberId, memberName: person.name, date, projectId: String(daily._id), workflowProjectId: String(project._id), clientId: String(project.client), projectName: project.name,
-      workItemId: input.workItemId, title: task.title, description: task.notes, hours, priority, assignedBy: String(user._id), assignedByName: user.name,
-      channelId: channel?.id || '', channelName: channel?.name || '', delivery:notify===false||schedule.recurrence==='unscheduled'?'unconfigured':'pending', ...schedule });
+      workItemId: input.workItemId, title: task.title, description: task.notes, hours, priority, assignedBy: String(user._id), assignedByName: user.name, assignedByRole: user.role,
+      channelId: channel?.id || '', channelName: channel?.name || '', delivery:suppressProjectChannel({assignedByRole:user.role},channel?.id,process.env.DAILY_WORK_SLACK_CHANNEL)?'suppressed':notify===false||schedule.recurrence==='unscheduled'?'unconfigured':'pending', ...schedule });
   }
   const leave = await leaveDates(models.Leave, prepared.map(p => p.date).sort()[0], prepared.map(p => p.date).sort().at(-1));
   const created = await withBudgetTransaction(models, async session => {
@@ -361,7 +366,7 @@ export async function confirmWorkDistribution(user, projectId, { rows, channelId
   });
   if (created.length) {
     await audit(user, 'work.distribute', { entity: 'ClientProject', entityId: project._id, client: project.client, project: project._id, summary: `Assigned ${created.length} dated work items for ${project.name}` });
-    if(notify !== false) await deliverPlans(models, created.filter(id=>prepared.some(p=>p._id===id&&p.recurrence!=='unscheduled')), channel.id);
+    if(notify !== false) await deliverPlans(models, created.filter(id=>prepared.some(p=>p._id===id&&p.recurrence!=='unscheduled'&&p.delivery!=='suppressed')), channel.id);
   }
   const assignments = await models.PlannedWork.find({ _id: { $in: prepared.map(p => p._id) } }).lean();
   return { assignments, created: created.length, skipped: prepared.length - created.length };
@@ -383,10 +388,11 @@ r.patch('/assignments/:id', ah(async(req,res)=>{
   if(body.channelOnly===true){
     const {channels}=await availableChannels(req.user,models);
     const channel=channels.find(c=>c.id===body.channelId);
+    const suppressed = suppressProjectChannel(plan,channel?.id,process.env.DAILY_WORK_SLACK_CHANNEL,await assignmentSuperIds());
     if(body.channelId&&!channel) bad('Select a saved Slack channel');
     await withBudgetTransaction(models,async session=>{
       if(await models.PlannedWork.exists({...family,delivery:'sending'}).session(session)) bad('Slack delivery is in progress');
-      await models.PlannedWork.updateMany({...family,channelId:{$ne:channel?.id||''}},{$set:{channelId:channel?.id||'',channelName:channel?.name||'',delivery:'unconfigured'},$unset:{slackTs:'',deliveryAt:''}},{session});
+      await models.PlannedWork.updateMany({...family,channelId:{$ne:channel?.id||''}},{$set:{channelId:channel?.id||'',channelName:channel?.name||'',delivery:suppressed?'suppressed':'unconfigured'},$unset:{slackTs:'',deliveryAt:''}},{session});
     });
     return res.json({updated:true});
   }
@@ -416,6 +422,7 @@ r.post('/assignments/:id/retry', ah(async (req, res) => {
   const { channels } = await availableChannels(req.user, models);
   const target=channels.find(c=>c.id===(req.body?.channelId || plan.channelId));
   if(!target) bad('Select a saved channel for this assignment');
+  if(suppressProjectChannel(plan,target.id,process.env.DAILY_WORK_SLACK_CHANNEL,await assignmentSuperIds())) bad('Super Admin assignments are included in Team Meet only.');
   if(plan.delivery==='unconfigured') {
     await models.PlannedWork.updateOne({_id:plan._id,delivery:'unconfigured'},{$set:{channelId:target.id,channelName:target.name,delivery:'pending'}});
   } else if(target.id!==plan.channelId) bad('Retry on the original channel');
