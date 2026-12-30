@@ -17,7 +17,7 @@ import { missingSubmissionText, missingSubmissions } from './jobs.js';
 import { deliverSubmission, firstSlackDelivery, postSlack, submissionText, slackConfigured, slackConfirmed } from './slack.js';
 import { loadEntryAutomation } from '../services/task-automation.js';
 import { hubstaff, hubstaffConfigured } from './hubstaff.js';
-import { defaultStatusReminder, parseStatusReminder, statusRemindersWithDelivery, statusScheduleRevision } from './settings.js';
+import { defaultStatusReminder, parseStatusReminder, statusRemindersWithDelivery, statusScheduleRevision, shortfallSettingsView, saveShortfallSettings } from './settings.js';
 
 const r = Router();
 const dailyEntryLimit = 40;
@@ -63,6 +63,14 @@ const route = (handler, superOnly = false, ownWork = false) => ah(async (req, re
   const { models, scope } = await dailyContext(req.user);
   await handler(req, res, models, scope);
 });
+
+r.get('/settings/shortfall', route(async (_req, res, models) => {
+  res.json(await shortfallSettingsView(models));
+}, true));
+
+r.put('/settings/shortfall', route(async (req, res, models) => {
+  res.json(await saveShortfallSettings(models, req.body));
+}, true));
 
 async function reminderSettings(models) {
   return { reminders: await statusRemindersWithDelivery(models), slackConfigured: slackConfigured() };
