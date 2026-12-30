@@ -151,6 +151,15 @@ const statusReminderSchema = new Schema({
   scheduleRevision: Number,
 }, timestamps);
 
+const shortfallSettingSchema = new Schema({
+  _id: String,
+  enabled: { type: Boolean, required: true },
+  minimumHours: { type: Number, min: 0.01, max: 24, required: true },
+  recipientId: { type: String, default: null },
+  excludeLeave: { type: Boolean, required: true },
+  excludeManagement: { type: Boolean, required: true },
+}, timestamps);
+
 const budgetRevisionSchema = new Schema({ _id: String, revision: Number });
 const catalogInitialization = new WeakMap();
 
@@ -191,6 +200,7 @@ export async function dailyModels() {
     SubmissionArchive: model('DailySubmissionArchive', submissionArchiveSchema, 'daily_submission_archive'),
     Report: model('DailySlackReport', reportSchema, 'slack_report_runs'),
     StatusReminder: model('DailyStatusReminder', statusReminderSchema, 'status_reminders'),
+    ShortfallSetting: model('DailyShortfallSetting', shortfallSettingSchema, 'shortfall_settings'),
   };
   await Promise.all(Object.values(models).map((item) => item.init()));
   if (!catalogInitialization.has(db)) {
