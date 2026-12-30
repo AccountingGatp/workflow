@@ -79,7 +79,7 @@ test('all supplied shortened names resolve against current Workflow account name
     ['Neha','neha.kashyap','Neha Kashyap'],['Pargat','pargat.s','Pargat Singh'],
     ['Pooja','pooja','Pooja Kasera'],['Priyanshi','priyanshi.m','Priyanshi Mandliya'],
     ['Ridhi','ridhi.j','Ridhi Jain'],['Sahil','sahil.sanjay','Sahil Sanjay Shingote'],
-    ['Sunil P','sunil.p','Sunil Poojari'],
+    ['Sunil P','sunil.p','Sunil Poojari'],['Simran','simran.k','Simran Kaur'],
     ['Ankush Sorot','ankush','Ankush Sorot'],['Avtar Singh','avtar.s','Avtar Singh'],
     ['Ayush Bhardwaj','ayush.b','Ayush Bhardwaj'],['Hitesh Garg','hitesh.g','Hitesh Garg'],
     ['Muskan Dureja','muskan.d','Muskan Dureja'],['Palak Soni','palak','Palak Soni'],
@@ -88,7 +88,7 @@ test('all supplied shortened names resolve against current Workflow account name
   ];
   const roster=names.map(([name,email],i)=>({_id:'person-'+i,name,email:email+'@gatpsolutions.com'}));
   for(const [i,[,,name]] of names.entries()) assert.equal(matchPerson(name,roster)?._id,'person-'+i,name);
-  assert.equal(buildNameMappings(roster).length,23);
+  assert.equal(buildNameMappings(roster).length,24);
   assert.equal(matchPerson('Ridhi Jain',roster)?.name,'Ridhi');
   assert.equal(matchPerson('Ridhdhi Bhatt',roster)?.name,'Ridhdhi Bhatt');
   assert.equal(matchPerson('Ridhi Bhatt',roster),null);
@@ -102,7 +102,7 @@ test('Neha short account and known employee IDs match, mismatch or collision is 
 });
 test('editable mappings are exact, validated and leave unrelated stored entries untouched',()=>{
   const roster=[...people,{_id:'s',name:'Simran',email:'simran.k@gatpsolutions.com'}];
-  assert.equal(buildNameMappings(roster).find(p=>p.id==='s').zohoName,'');
+  assert.equal(buildNameMappings(roster).find(p=>p.id==='s').zohoName,'Simran Kaur');
   assert.equal(matchPerson('Simran Unknown',roster),null);
   const previous=[{id:'inactive',zohoName:'Previous employee',employeeNumber:'777'}];
   const overrides=validateNameMappings([{id:'s',zohoName:'Example Verified Name',employeeNumber:'200'}],roster,previous);

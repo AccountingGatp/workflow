@@ -26,6 +26,7 @@ const rosterNames = {
   'ridhi.j@gatpsolutions.com': 'Ridhi Jain',
   'sahil.sanjay@gatpsolutions.com': 'Sahil Sanjay Shingote',
   'sunil.p@gatpsolutions.com': 'Sunil Poojari',
+  'simran.k@gatpsolutions.com': 'Simran Kaur',
 };
 const rosterNumbers = { 'kanchan.j@gatpsolutions.com': '56', 'neha.kashyap@gatpsolutions.com': '121' };
 const mappingFields = (person, override) => {
