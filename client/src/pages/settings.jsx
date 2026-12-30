@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Bell, CalendarDays, Clock, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { api, useApi, useToast } from '../lib.jsx';
 import { Badge, Empty, ErrorBox, Modal, PageHead, Skeleton } from '../ui.jsx';
+import AutomaticLeaveSettings from './automatic-leave-settings.jsx';
 
 const path = '/daily-work/settings/reminders';
 const newReminder = { name: '', time: '18:00', message: '', enabled: true };
@@ -279,6 +280,7 @@ export default function Settings({ mail, saveMail }) {
     <MailSettings mail={mail} saveMail={saveMail} />
     <ShortfallSettings />
     <HolidaySettings />
+    <AutomaticLeaveSettings />
     <section className="stack" aria-labelledby="slack-reminders">
       <div className="row-wrap reminder-section-head">
         <div><h2 id="slack-reminders">Slack reminders</h2>
