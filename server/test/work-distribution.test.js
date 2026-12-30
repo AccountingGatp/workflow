@@ -9,7 +9,8 @@ import { Client, ClientAssignment, ClientProject, ClientPermission, ProjectWorkI
 import { dailyModels } from '../src/daily-work/models.js';
 import { clock, shiftDate } from '../src/daily-work/dates.js';
 import { attachPlan, assignmentText, planDate, planHours, planKey, nextDue, scheduleSpec, plansForDay } from '../src/daily-work/planning.js';
-import { groupDistributionEntries } from '../src/daily-work/slack.js';
+import { groupDistributionEntries, deliverSubmission } from '../src/daily-work/slack.js';
+import { shortfallDefaults, parseShortfallSettings, shortfallNotice, loadShortfallNotice } from '../src/daily-work/settings.js';
 import { reviewPastedRows } from '../../client/src/work-distribution-import.js';
 
 test('plan helpers validate dates, blank hours, immutable attribution and safe Slack mentions', () => {
@@ -69,6 +70,73 @@ test('project Slack routing is assignment-specific and never leaks custom or oth
   assert.deepEqual(groupDistributionEntries(rows,plans,'C123456789').map(g=>[g.channelId,g.entries.map(e=>e.title)]),[['C987654321',['a','b']],['C111111111',['c']]]);
 });
 
+test('shortfall threshold, exclusions, and valid People mentions', () => {
+  const member = { role: 'employee' }, recipient = { slackUserId: 'U987654321' };
+  const notice = (hours, settings = shortfallDefaults, person = member, target = recipient, leave = false) =>
+    shortfallNotice({ entries: hours.map(hours => ({ hours })) }, settings, person, target, leave);
+  assert.match(notice([4, 3]), /shortfall: 1.5h.*\n<@U987654321>.*7h \/ 8.5h/);
+  assert.equal(notice([4.2, 4.3]), '');
+  assert.equal(notice([9]), '');
+  assert.equal(notice([8.49]).includes('0.01h'), true);
+  assert.equal(notice([7], { ...shortfallDefaults, enabled: false }), '');
+  assert.equal(notice([7], shortfallDefaults, { role: 'manager' }), '');
+  assert.equal(notice([7], shortfallDefaults, { role: 'super_admin' }), '');
+  assert.ok(notice([7], shortfallDefaults, { role: 'admin' }));
+  assert.ok(notice([7], shortfallDefaults, { role: 'hr' }));
+  assert.equal(notice([7], shortfallDefaults, member, recipient, true), '');
+  assert.ok(notice([7], { ...shortfallDefaults, excludeLeave: false }, member, recipient, true));
+  assert.equal(notice([7], shortfallDefaults, member, { slackUserId: '<!channel>' }), '');
+  assert.equal(notice([]), '');
+  for (const minimumHours of [0, 25, 8.555, '8.5', NaN]) assert.throws(() => parseShortfallSettings({...shortfallDefaults, minimumHours}));
+  assert.equal(parseShortfallSettings({...shortfallDefaults, minimumHours: 8.51}).minimumHours, 8.51);
+});
+
+test('existing submission delivery adds the live People mention with no extra Slack request', async t => {
+  const messages = [];
+  const originalToken = process.env.DAILY_WORK_SLACK_TOKEN, originalChannel = process.env.DAILY_WORK_SLACK_CHANNEL;
+  process.env.DAILY_WORK_SLACK_TOKEN = 'mock-only';
+  process.env.DAILY_WORK_SLACK_CHANNEL = 'C123456789';
+  t.after(() => {
+    if (originalToken === undefined) delete process.env.DAILY_WORK_SLACK_TOKEN; else process.env.DAILY_WORK_SLACK_TOKEN = originalToken;
+    if (originalChannel === undefined) delete process.env.DAILY_WORK_SLACK_CHANNEL; else process.env.DAILY_WORK_SLACK_CHANNEL = originalChannel;
+  });
+  const member = { role:'employee', slackUserId:'U123456789' };
+  let recipient = { slackUserId:'U987654321' }, settings = shortfallDefaults, onLeave = false;
+  const query = value => ({ select(){ return this; }, async lean(){ return value; } });
+  t.mock.method(User,'findById',()=>query(member));
+  t.mock.method(User,'findOne',filter=>{assert.equal(filter.email,'hitesh.g@gatpsolutions.com');return query(recipient);});
+  t.mock.method(globalThis,'fetch',async (url,opts) => {
+    assert.equal(url,'https://slack.com/api/chat.postMessage');
+    messages.push(JSON.parse(opts.body));
+    return Response.json({ok:true,ts:'123.456',channel:'C123456789'});
+  });
+  let sending;
+  const models = {
+    Submission: {
+      async findOneAndUpdate(filter,update) { return filter.delivery?.$in ? sending : {...sending,...update.$set}; },
+    },
+    ShortfallSetting:{findById:()=>query(settings)},
+    Leave:{exists:async()=>onLeave},
+  };
+  const send = async (hours,thread) => {
+    sending = {_id:'submission',__v:1,memberId:'member',memberName:'Staff',date:'2026-12-30',slackTs:thread,
+      entries:hours.map((hours,i)=>({projectId:'p'+i,projectName:'Project '+i,title:'Work',hours,priority:'normal'}))};
+    const result=await deliverSubmission(models,'submission');
+    assert.equal(result.delivery,'sent');
+    return messages.at(-1);
+  };
+  assert.match((await send([3,4])).text,/<@U987654321>/);
+  assert.equal(messages.length,1);
+  recipient={slackUserId:'U987654322'};
+  const reply=await send([7],'123.456');
+  assert.equal(reply.thread_ts,'123.456');assert.match(reply.text,/<@U987654322>/);
+  assert.doesNotMatch((await send([4,4.5])).text,/<@U98765432[12]>/);
+  onLeave=true;assert.doesNotMatch((await send([7])).text,/shortfall/);
+  onLeave=false;settings={...shortfallDefaults,enabled:false};assert.doesNotMatch((await send([7])).text,/shortfall/);
+  settings=shortfallDefaults;recipient=null;assert.doesNotMatch((await send([7])).text,/shortfall/);
+  assert.equal(messages.length,6);
+});
+
 test('dated assignments remain separate until employee submits, honour access and budgets, and notify only once', async () => {
   const db = await MongoMemoryReplSet.create({ replSet: { count: 1, args: ['--nounixsocket', '--setParameter','diagnosticDataCollectionEnabled=false'] } });
   const realFetch = globalThis.fetch;
@@ -95,6 +163,18 @@ test('dated assignments remain separate until employee submits, honour access an
     }
     const person = (name,role) => User.create({name,role,email:`${name.toLowerCase()}@example.test`,slackUserId:'U123456789'});
     const [manager,employee,other,hr,superadmin] = await Promise.all([person('Anjali','manager'),person('Staff','employee'),person('Other','employee'),person('HR','hr'),person('Owner','super_admin')]);
+    const hitesh = await User.create({name:'Hitesh',email:'hitesh.g@gatpsolutions.com',role:'manager',slackUserId:'U987654321'});
+    const endpoint = '/daily-work/settings/shortfall';
+    await request(employee,endpoint,'GET',undefined,403);
+    await request(manager,endpoint,'PUT',shortfallDefaults,403);
+    const initial = await request(superadmin,endpoint);
+    assert.equal(initial.settings.minimumHours,8.5);
+    assert.equal(initial.settings.recipientId,String(hitesh._id));
+    assert.equal(initial.recipientReady,true);
+    await request(superadmin,endpoint,'PUT',{...initial.settings,minimumHours:25},400);
+    const savedSettings = await request(superadmin,endpoint,'PUT',initial.settings);
+    assert.equal(savedSettings.settings.recipientId,String(hitesh._id));
+    assert.equal(messages.length,0);
     const client = await Client.create({name:'Test client'});
     const project = await ClientProject.create({client:client._id,name:'Test project'});
     const general = await ClientProject.create({client:client._id,name:'Other project'});
@@ -135,8 +215,16 @@ test('dated assignments remain separate until employee submits, honour access an
       await request(employee,`/daily-work/day/${date}/slack`,'POST',{version:draft.version},400);
       const saved=await request(employee,`/daily-work/day/${date}`,'PUT',{version:draft.version,entries:[...draft.entries,{projectId:secondPlan.projectId,workItemId:secondPlan.workItemId,planId:secondPlan._id,title:secondPlan.title,hours:0.5,priority:'high',status:'incomplete'},{projectId:generalProject._id,title:'Self-selected work',hours:3,priority:'normal',status:'incomplete'}]});
       await request(employee,`/daily-work/day/${date}/slack`,'POST',{version:saved.version});
-      const main=messages.find(m=>m.channel==='C123456789'); assert.match(main.text,/Assigned by: Anjali/); assert.match(main.text,/Self-selected work/); assert.match(main.text,/4.5 hours total/);
-      const group=messages.at(-1); assert.equal(group.channel,'C987654321'); assert.match(group.text,/1.5 hours total/); assert.doesNotMatch(group.text,/Self-selected work/);
+      const main=messages.find(m=>m.channel==='C123456789'); assert.match(main.text,/Assigned by: Anjali/); assert.match(main.text,/Self-selected work/); assert.match(main.text,/4.5 hours total/); assert.match(main.text, /<@U987654321>.*4.5h \/ 8.5h/);
+      const group=messages.at(-1); assert.equal(group.channel,'C987654321'); assert.match(group.text,/1.5 hours total/); assert.doesNotMatch(group.text,/Self-selected work/); assert.match(group.text, /<@U987654321>.*4.5h \/ 8.5h/);
+      const submission = { memberId:String(employee._id), date, entries:[{hours:7}] };
+      await User.updateOne({_id:hitesh._id},{$set:{slackUserId:'U987654322'}});
+      assert.match(await loadShortfallNotice(models,submission,employee),/<@U987654322>/);
+      await models.Leave.create({_id:'shortfall-leave-test',memberId:String(employee._id),date});
+      assert.equal(await loadShortfallNotice(models,submission,employee),'');
+      await models.Leave.deleteOne({_id:'shortfall-leave-test'});
+      await request(superadmin,endpoint,'PUT',{...initial.settings,enabled:false});
+      assert.equal(await loadShortfallNotice(models,submission,employee),'');
     }
     if(date===clock().date) {
       const existingPlan = (await models.PlannedWork.find({memberId:String(employee._id)}).lean())[0];
