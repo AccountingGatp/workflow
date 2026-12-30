@@ -135,6 +135,53 @@ function ProjectAccessSettings() {
   </section>;
 }
 
+function ShortfallSettings() {
+  const endpoint = '/daily-work/settings/shortfall';
+  const { data, error, loading } = useApi(endpoint);
+  const [draft, setDraft] = useState(null);
+  const [saved, setSaved] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState(null);
+  const toast = useToast();
+  const current = saved || data;
+  const value = draft || current?.settings;
+  const change = (key, v) => setDraft(previous => ({ ...(previous || current.settings), [key]: v }));
+  const recipient = current?.people.find(p => p.id === value?.recipientId);
+  const hours = Number(value?.minimumHours);
+  const valid = hours >= .01 && hours <= 24 && Math.abs(hours * 100 - Math.round(hours * 100)) < 1e-8;
+  async function save(event) {
+    event.preventDefault();
+    if (!valid || (value.enabled && !recipient?.hasSlackId)) return;
+    setSaving(true); setSaveError(null);
+    try {
+      setSaved(await api(endpoint, { method: 'PUT', body: { ...value, minimumHours: hours } }));
+      setDraft(null); toast('Daily Work shortfall settings saved.');
+    } catch (error) { setSaveError(error); }
+    finally { setSaving(false); }
+  }
+  return <section className="card card-pad stack" style={{ marginBottom: 20 }} aria-labelledby="shortfall-settings">
+    <div><h2 id="shortfall-settings">Daily Work shortfall notification</h2>
+      <p className="small muted">Tag the selected person in existing Daily Work Slack messages when the employee's total submitted hours are below the minimum. No extra messages are sent.</p></div>
+    <ErrorBox error={saveError || error} />
+    {loading && !value ? <Skeleton/> : value && <form className="stack" onSubmit={save}>
+      <label className="row"><input type="checkbox" role="switch" checked={value.enabled} disabled={saving} onChange={e=>change('enabled',e.target.checked)}/> Enable shortfall notification</label>
+      <div className="grid grid-2">
+        <label className="field">Minimum daily hours<input className="input" type="number" min=".01" max="24" step=".01" required disabled={saving} value={value.minimumHours} onChange={e=>change('minimumHours',e.target.value)}/></label>
+        <label className="field">Notify person<select className="select" value={value.recipientId || ''} disabled={saving} onChange={e=>change('recipientId',e.target.value||null)}>
+          <option value="">Select person</option>
+          {value.recipientId && !recipient && <option value={value.recipientId}>Previously selected person (unavailable)</option>}
+          {current.people.map(p=><option key={p.id} value={p.id} disabled={!p.hasSlackId}>{p.name} · {p.email}{p.hasSlackId?'':' (Slack ID missing)'}</option>)}
+        </select></label>
+      </div>
+      {value.enabled && !recipient?.hasSlackId && <p className="small" role="status">Notification cannot tag anyone until the selected active person's Slack member ID is saved in People. Normal submissions are unaffected.</p>}
+      <label className="row"><input type="checkbox" checked={value.excludeLeave} disabled={saving} onChange={e=>change('excludeLeave',e.target.checked)}/> Exclude employees on leave for the submission date</label>
+      <label className="row"><input type="checkbox" checked={value.excludeManagement} disabled={saving} onChange={e=>change('excludeManagement',e.target.checked)}/> Exclude Managers and Super Admins</label>
+      {value.enabled && recipient?.hasSlackId && valid && <div className="reminder-preview stack"><strong>Slack preview</strong><div className="reminder-message">⚠️ Daily work shortfall: {Math.min(hours,1.5)}h<br/><span className="reminder-mention">@{recipient.name}</span> — Total submitted hours: {Math.max(0,Math.round((hours-1.5)*100)/100)}h / {hours}h.</div></div>}
+      <div className="row-wrap"><button className="btn btn-primary" type="submit" disabled={saving || !draft || !valid || (value.enabled && !recipient?.hasSlackId)}>{saving?'Saving…':'Save settings'}</button></div>
+    </form>}
+  </section>;
+}
+
 export default function Settings({ mail, saveMail }) {
   const { data, error, loading, reload } = useApi(path);
   const [saved, setSaved] = useState(null);
@@ -164,6 +211,7 @@ export default function Settings({ mail, saveMail }) {
     <PageHead title="Settings" />
     <ProjectAccessSettings />
     <MailSettings mail={mail} saveMail={saveMail} />
+    <ShortfallSettings />
     <section className="stack" aria-labelledby="slack-reminders">
       <div className="row-wrap reminder-section-head">
         <div><h2 id="slack-reminders">Slack reminders</h2>
