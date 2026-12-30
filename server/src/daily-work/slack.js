@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { HttpError } from '../middleware/auth.js';
 import { slackUserIdPattern, User } from '../models/index.js';
 import { loadEntryAutomation, entryAutomationCode } from '../services/task-automation.js';
+import { loadShortfallNotice } from './settings.js';
 
 export const slackChannelIdPattern = /^[CG][A-Z0-9]{8,31}$/;
 
@@ -129,9 +130,10 @@ export async function deliverSubmission(models, id) {
   const filter = { _id: id, __v: sending.__v, delivery: 'sending' };
   let result;
   try {
-    const member = sending.slackTs ? null : await User.findById(sending.memberId).select('+slackUserId').lean();
+    const member = await User.findById(sending.memberId).select('+slackUserId role').lean();
+    const notice = await loadShortfallNotice(models, sending, member);
     const automation = await loadEntryAutomation([sending]);
-    result = await postSlack(dailySubmissionText(sending, member?.slackUserId, false, automation), {
+    result = await postSlack([dailySubmissionText(sending, sending.slackTs ? undefined : member?.slackUserId, false, automation), notice].filter(Boolean).join('\n\n'), {
       channel: sending.slackChannel, thread: sending.slackTs,
     });
   } catch (error) {
@@ -176,6 +178,7 @@ async function queueDistributionSlack(models,id) {
   const groups=groupDistributionEntries(submission.entries,plans,submission.slackChannel||process.env.DAILY_WORK_SLACK_CHANNEL);
   const member=groups.length?await User.findById(submission.memberId).select('+slackUserId').lean():null;
   const automation=groups.length?await loadEntryAutomation([submission]):null;
+  const notice=groups.length?await loadShortfallNotice(models,submission,member):'';
   // Serialize writes with Daily Work saves; flag stays set if a group is actively being sent.
   await models.Submission.db.transaction(async session=>{
     const locked=await models.Submission.findOneAndUpdate({_id:id,__v:submission.__v,delivery:'sent',distributionSlackPending:true},{$set:{distributionSlackPending:false}},{session});
@@ -185,7 +188,7 @@ async function queueDistributionSlack(models,id) {
     }
     await models.DistributionSlack.updateMany({submissionId:id,channelId:{$nin:groups.map(g=>g.channelId)},state:{$in:['pending','failed']}},{$set:{state:'skipped'}},{session});
     for(const group of groups) {
-      const text=dailySubmissionText({...submission,entries:group.entries},member?.slackUserId,false,automation);
+      const text=[dailySubmissionText({...submission,entries:group.entries},member?.slackUserId,false,automation),notice].filter(Boolean).join('\n\n');
       const key=digest(id+':'+group.channelId),hash=digest(text);
       const previous=await models.DistributionSlack.findById(key).session(session).lean();
       if(previous?.state==='uncertain' || (previous?.hash===hash && previous.state!=='skipped'))continue;
