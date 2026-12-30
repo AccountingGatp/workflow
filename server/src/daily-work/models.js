@@ -77,12 +77,12 @@ const plannedWorkSchema = new Schema({
   workItemId: text, title: text, description: String,
   hours: { type: Number, min: 0, max: 24, default: null },
   priority: { type: String, enum: ['low', 'normal', 'high'], default: 'normal' },
-  assignedBy: text, assignedByName: text,
+  assignedBy: text, assignedByName: text, assignedByRole: String,
   channelId: {type:String,default:''}, channelName: String,
   recurrence: { type: String, enum: ['once', 'daily', 'weekly', 'monthly','unscheduled'], default: 'once' },
   weekday: Number, monthDay: Number, skipWeekend: Boolean, seriesId: String,
   completedDate: String, completedBy: String, supersededAt: Date,
-  delivery: { type: String, enum: ['pending', 'sending', 'sent', 'failed', 'uncertain', 'scheduled', 'unconfigured'], default: 'pending' },
+  delivery: { type: String, enum: ['pending', 'sending', 'sent', 'failed', 'uncertain', 'scheduled', 'unconfigured', 'suppressed'], default: 'pending' },
   deliveryAt: Date, slackTs: String,
 }, timestamps);
 plannedWorkSchema.index({ memberId: 1, date: 1 });

@@ -3,6 +3,7 @@ import { HttpError } from '../middleware/auth.js';
 import { slackUserIdPattern, User } from '../models/index.js';
 import { loadEntryAutomation, entryAutomationCode } from '../services/task-automation.js';
 import { loadShortfallNotice } from './settings.js';
+import { superAdminIds } from '../services/access.js';
 
 export const slackChannelIdPattern = /^[CG][A-Z0-9]{8,31}$/;
 
@@ -157,12 +158,20 @@ export async function deliverSubmission(models, id) {
 
 // Route only entries linked to a manager assignment, never the entire Team Meet report.
 // A channel can receive multiple entries but receives no other project's tasks unless explicitly routed there.
-export function groupDistributionEntries(entries, plans, mainChannel) {
+// Existing records lack a role snapshot; use their verified assigner's current role.
+export const isSuperAdminAssignment = (plan, superIds = new Set()) =>
+  plan.assignedByRole === 'super_admin' || (!plan.assignedByRole && superIds.has(String(plan.assignedBy)));
+export const suppressProjectChannel = (plan, channelId, mainChannel, superIds) =>
+  isSuperAdminAssignment(plan, superIds) && channelId !== mainChannel;
+export async function assignmentSuperIds() {
+  return new Set((await superAdminIds()).map(String));
+}
+export function groupDistributionEntries(entries, plans, mainChannel, superIds = new Set()) {
   const byId = new Map(plans.map(p=>[p._id,p]));
   const groups=new Map();
   for(const entry of entries) {
     const plan=byId.get(entry.planId);
-    if(!plan || plan.supersededAt || plan.projectId!==entry.projectId || plan.workItemId!==entry.workItemId ||
+    if(!plan || isSuperAdminAssignment(plan,superIds) || plan.supersededAt || plan.projectId!==entry.projectId || plan.workItemId!==entry.workItemId ||
       !slackChannelIdPattern.test(plan.channelId||'') || plan.channelId===mainChannel) continue;
     if(!groups.has(plan.channelId)) groups.set(plan.channelId,{channelId:plan.channelId,channelName:plan.channelName,entries:[],planIds:[]});
     const group=groups.get(plan.channelId);group.entries.push(entry);group.planIds.push(plan._id);
@@ -175,7 +184,8 @@ async function queueDistributionSlack(models,id) {
   if(!submission)return;
   const ids=submission.entries.map(e=>e.planId).filter(Boolean);
   const plans=await models.PlannedWork.find({_id:{$in:ids},memberId:submission.memberId,supersededAt:{$exists:false}}).lean();
-  const groups=groupDistributionEntries(submission.entries,plans,submission.slackChannel||process.env.DAILY_WORK_SLACK_CHANNEL);
+  const superIds=plans.length?await assignmentSuperIds():new Set();
+  const groups=groupDistributionEntries(submission.entries,plans,submission.slackChannel||process.env.DAILY_WORK_SLACK_CHANNEL,superIds);
   const member=groups.length?await User.findById(submission.memberId).select('+slackUserId').lean():null;
   const automation=groups.length?await loadEntryAutomation([submission]):null;
   const notice=groups.length?await loadShortfallNotice(models,submission,member):'';
@@ -204,10 +214,20 @@ async function sendDistributionSlack(models,submissionId,limit=4) {
     const filter={_id:row._id,state:'sending',hash:row.hash};
     try {
       // A manager may have removed or changed the channel since this post was queued.
-      const count=await models.PlannedWork.countDocuments({_id:{$in:row.planIds},channelId:row.channelId,supersededAt:{$exists:false}});
+      const currentPlans=await models.PlannedWork.find({_id:{$in:row.planIds},channelId:row.channelId,supersededAt:{$exists:false}}).select('assignedBy assignedByRole').lean();
+      const superIds=currentPlans.length?await assignmentSuperIds():new Set();
       const submission=await models.Submission.findById(row.submissionId).select('delivery slackChannel slackTs').lean();
-      if(count!==new Set(row.planIds).size || !submission || !slackConfirmed(submission) || submission.slackChannel===row.channelId) {
+      if(currentPlans.length!==new Set(row.planIds).size || !submission || !slackConfirmed(submission) || submission.slackChannel===row.channelId) {
         await models.DistributionSlack.updateOne(filter,{$set:{state:'skipped'}});continue;
+      }
+      // An older queued group may contain both senior and Super Admin assignments.
+      // Rebuild it from the confirmed submission; never deliver the old mixed payload.
+      if(currentPlans.some(plan=>isSuperAdminAssignment(plan,superIds))) {
+        await models.Submission.db.transaction(async session=>{
+          await models.DistributionSlack.updateOne(filter,{$set:{state:'skipped'}},{session});
+          await models.Submission.updateOne({_id:row.submissionId,delivery:'sent'},{$set:{distributionSlackPending:true}},{session});
+        });
+        continue;
       }
       const result=await postSlack(row.text,{channel:row.channelId,thread:row.slackTs});
       await models.DistributionSlack.updateOne(filter,{$set:{state:'sent',slackTs:row.slackTs||result.ts}});

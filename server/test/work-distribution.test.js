@@ -9,8 +9,8 @@ import { Client, ClientAssignment, ClientProject, ClientPermission, ProjectWorkI
 import { dailyModels } from '../src/daily-work/models.js';
 import { clock, shiftDate } from '../src/daily-work/dates.js';
 import { holidayCalendar, removeHoliday } from '../src/daily-work/holidays.js';
-import { attachPlan, assignmentText, planDate, planHours, planKey, nextDue, scheduleSpec, plansForDay } from '../src/daily-work/planning.js';
-import { groupDistributionEntries, deliverSubmission } from '../src/daily-work/slack.js';
+import { attachPlan, assignmentText, planDate, planHours, planKey, nextDue, scheduleSpec, plansForDay, deliverPlans } from '../src/daily-work/planning.js';
+import { groupDistributionEntries, deliverSubmission, dailySubmissionText, suppressProjectChannel } from '../src/daily-work/slack.js';
 import { shortfallDefaults, parseShortfallSettings, shortfallNotice, loadShortfallNotice } from '../src/daily-work/settings.js';
 import { reviewPastedRows } from '../../client/src/work-distribution-import.js';
 
@@ -69,6 +69,45 @@ test('project Slack routing is assignment-specific and never leaks custom or oth
   const rows=[entry('a'),entry('b'),entry('c'),entry('d'),entry('wrong','other'),entry('cancel'),entry(''),entry('main')];
   const plans=[plan('a','C987654321'),plan('b','C987654321'),plan('c','C111111111'),plan('d',''),plan('wrong','C987654321'),{...plan('cancel','C987654321'),supersededAt:new Date()},plan('main','C123456789')];
   assert.deepEqual(groupDistributionEntries(rows,plans,'C123456789').map(g=>[g.channelId,g.entries.map(e=>e.title)]),[['C987654321',['a','b']],['C111111111',['c']]]);
+});
+
+test('Super Admin assignments stay in Team Meet, including legacy and recurring rows; Manager and TL project routing is unchanged',()=>{
+  const main='C123456789', channel='C987654321', superIds=new Set(['owner']);
+  const plans=[
+    {_id:'owner-now',assignedBy:'former-owner',assignedByRole:'super_admin'},
+    {_id:'owner-legacy',assignedBy:'owner'},
+    {_id:'owner-recurring',assignedBy:'owner',assignedByRole:'super_admin',seriesId:'root'},
+    {_id:'manager',assignedBy:'manager',assignedByRole:'manager'},
+    {_id:'tl',assignedBy:'tl',assignedByRole:'admin'},
+    {_id:'legacy-manager',assignedBy:'manager'},
+  ].map(p=>({...p,channelId:channel,projectId:'p',workItemId:p._id}));
+  const rows=plans.map(p=>({planId:p._id,projectId:p.projectId,workItemId:p.workItemId,title:p._id,projectName:'Project',hours:1,priority:'normal'}));
+  rows.push({title:'Self-selected',projectId:'p',projectName:'Project',hours:1,priority:'normal'});
+  const groups=groupDistributionEntries(rows,plans,main,superIds);
+  assert.deepEqual(groups.map(g=>[g.channelId,g.entries.map(e=>e.title)]),[[channel,['manager','tl','legacy-manager']]]);
+  const teamMeet=dailySubmissionText({memberName:'Staff',date:'2026-12-30',entries:rows});
+  for(const row of rows) assert.ok(teamMeet.includes(row.title));
+  assert.match(teamMeet,/7 hours total/);
+  assert.equal(suppressProjectChannel(plans[0],channel,main,superIds),true);
+  assert.equal(suppressProjectChannel(plans[0],main,main,superIds),false);
+  assert.equal(suppressProjectChannel(plans[3],channel,main,superIds),false);
+});
+test('immediate assignment notification skips Super Admin rows but sends permitted manager rows',async t=>{
+  const main='C123456789',channel='C987654321',oldMain=process.env.DAILY_WORK_SLACK_CHANNEL;
+  process.env.DAILY_WORK_SLACK_CHANNEL=main;
+  t.mock.method(User,'distinct',async()=>['owner']);
+  t.mock.method(User,'find',()=>({select(){return this},async lean(){return []}}));
+  const row = (_id,assignedBy,assignedByRole)=>({_id,assignedBy,assignedByRole,memberId:'m',memberName:'Staff',projectName:'Project',date:'2026-12-30',title:_id,hours:1});
+  const plans=[row('owner-task','owner',undefined),row('manager-task','manager','manager')];
+  const writes=[],messages=[];
+  const models={PlannedWork:{findOneAndUpdate:filter=>({lean:async()=>plans.find(p=>p._id===filter._id)}),updateOne:async(...args)=>writes.push(args),updateMany:async()=>{}}};
+  try {
+    await deliverPlans(models,plans.map(p=>p._id),channel,async(text,opts)=>{messages.push({text,...opts});return{ts:'1.1'}});
+    assert.equal(writes[0][1].$set.delivery,'suppressed');
+    assert.equal(messages.length,1);assert.match(messages[0].text,/manager-task/);assert.doesNotMatch(messages[0].text,/owner-task/);
+    await deliverPlans(models,['owner-task'],main,async(text,opts)=>{messages.push({text,...opts});return{ts:'1.2'}});
+    assert.match(messages[1].text,/owner-task/);
+  } finally {if(oldMain===undefined)delete process.env.DAILY_WORK_SLACK_CHANNEL;else process.env.DAILY_WORK_SLACK_CHANNEL=oldMain;}
 });
 
 test('shortfall threshold, exclusions, and valid People mentions', () => {
