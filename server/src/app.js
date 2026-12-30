@@ -18,6 +18,7 @@ import plannerRoutes from './routes/planner.js';
 import { plannerProposalRoutes, publicProposalRoutes } from './routes/client-proposals.js';
 import { seedAutomationCatalog } from './seed-automation-catalog.js';
 import projectRoutes from './routes/projects.js';
+import kaarbonMasterRoutes from './routes/kaarbon-master.js';
 import projectWorkRoutes from './routes/project-work.js';
 import mailRoutes, { mailPublic } from './routes/mail.js';
 import { mailEnabled, setMailEnabled, requireMailEnabled } from './services/mail-settings.js';
@@ -140,6 +141,7 @@ app.get('/api/cron/daily-work', cronAuth, async (_req, res) => {
   console.info('Daily Work cron finished');
   res.json({ ok: true });
 });
+app.use('/api/integrations/kaarbon', kaarbonMasterRoutes);
 app.use('/api/daily-work', requireAuth, dailyWorkRoutes);
 app.use('/api/work-distribution', requireAuth, planningRoutes);
 app.use('/api/task-reminders', requireAuth, taskReminderRoutes);
@@ -166,3 +168,4 @@ export function handleErrors(app) {
 }
 
 export default app;
+
