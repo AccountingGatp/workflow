@@ -166,6 +166,7 @@ const holidaySchema = new Schema({
 
 const autoLeaveSettingSchema = new Schema({
   _id: String, enabled: Boolean, channelId: String, sourceId: String, time: String,
+  nameMappings: [{ _id: false, id: String, zohoName: String, employeeNumber: String }],
 }, timestamps);
 const autoLeaveRunSchema = new Schema({
   _id: String, runId: String, leaseUntil: Date, slots: [String], state: String,

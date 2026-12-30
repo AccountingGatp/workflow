@@ -10,8 +10,65 @@ const channelPattern = /^[CG][A-Z0-9]{8,31}$/;
 const sourcePattern = /^(?:A|B)[A-Z0-9]{5,31}$/;
 const minute = t => Number(t.slice(0,2))*60 + Number(t.slice(3));
 const normalize = s => String(s || '').normalize('NFKC').toLowerCase().trim().replace(/\s+/g, ' ');
-// Confirmed account in the company roster. Do not infer other shortened names.
-const aliases = { 'kanchan jaingaria': 'kanchan.j@gatpsolutions.com' };
+// Full names supplied in the company roster, matched by exact Workflow sign-in email.
+// No fuzzy first-name matching: similar names can belong to different employees.
+const rosterNames = {
+  'anjali@gatpsolutions.com': 'Anjali Saluja',
+  'jaini.s@gatpsolutions.com': 'Jaini Soni',
+  'kanchan.j@gatpsolutions.com': 'Kanchan Jaingaria',
+  'krupali.s@gatpsolutions.com': 'Krupali Shah',
+  'lakshi.w@gatpsolutions.com': 'Lakshi Wadhwa',
+  'mansi.j@gatpsolutions.com': 'Mansi Jain',
+  'neha.kashyap@gatpsolutions.com': 'Neha Kashyap',
+  'pargat.s@gatpsolutions.com': 'Pargat Singh',
+  'pooja@gatpsolutions.com': 'Pooja Kasera',
+  'priyanshi.m@gatpsolutions.com': 'Priyanshi Mandliya',
+  'ridhi.j@gatpsolutions.com': 'Ridhi Jain',
+  'sahil.sanjay@gatpsolutions.com': 'Sahil Sanjay Shingote',
+  'sunil.p@gatpsolutions.com': 'Sunil Poojari',
+  'simran.k@gatpsolutions.com': 'Simran Kaur',
+};
+const rosterNumbers = { 'kanchan.j@gatpsolutions.com': '56', 'neha.kashyap@gatpsolutions.com': '121' };
+const mappingFields = (person, override) => {
+  const email = normalize(person.email);
+  return {
+    id: String(person._id),
+    name: person.name,
+    email: person.email,
+    zohoName: override?.zohoName ?? rosterNames[email] ?? (/\s/.test(person.name.trim()) ? person.name : ''),
+    employeeNumber: override?.employeeNumber ?? rosterNumbers[email] ?? '',
+  };
+};
+export function buildNameMappings(people, overrides = []) {
+  const byId = new Map(overrides.map(row => [row.id, row]));
+  return people.map(person => mappingFields(person, byId.get(String(person._id)))).sort((a,b) => a.name.localeCompare(b.name));
+}
+export function validateNameMappings(value, people, previous = []) {
+  if (!Array.isArray(value) || value.length > people.length) throw new HttpError(400, 'Select valid employee mappings.');
+  const active = new Map(people.map(p => [String(p._id), p]));
+  const updates = new Map();
+  for (const row of value) {
+    const { id, zohoName, employeeNumber } = row || {};
+    if (!active.has(id) || updates.has(id) || typeof zohoName !== 'string' || zohoName.trim().length > 120 ||
+      /[\r\n<>]/.test(zohoName) || typeof employeeNumber !== 'string' || !/^\d{0,12}$/.test(employeeNumber.trim())) {
+      throw new HttpError(400, 'Enter a valid Zoho full name and optional numeric employee ID for each active employee.');
+    }
+    updates.set(id, { id, zohoName: zohoName.trim().replace(/\s+/g,' '), employeeNumber: employeeNumber.trim() });
+  }
+  const merged = [...new Map([...previous, ...updates.values()].map(row => [row.id, row])).values()];
+  const names = new Map(), numbers = new Map();
+  for (const row of buildNameMappings(people, merged)) {
+    for (const name of new Set([normalize(row.name), normalize(row.zohoName)].filter(Boolean))) {
+      if (names.has(name) && names.get(name) !== row.id) throw new HttpError(400, 'Duplicate employee name or alias: ' + name);
+      names.set(name, row.id);
+    }
+    if (row.employeeNumber) {
+      if (numbers.has(row.employeeNumber) && numbers.get(row.employeeNumber) !== row.id) throw new HttpError(400, 'Duplicate Zoho employee ID: ' + row.employeeNumber);
+      numbers.set(row.employeeNumber, row.id);
+    }
+  }
+  return merged;
+}
 
 export function parseLeaveLines(text, date) {
   const expected = date.split('-').reverse().join('-');
@@ -28,16 +85,22 @@ export function sourceOf(message) {
   const id = message.app_id || message.bot_id || message.bot_profile?.id;
   return sourcePattern.test(id || '') ? id : '';
 }
-export function matchPerson(name, people) {
+export function matchPerson(name, people, overrides = [], employeeNumber = '') {
   const n = normalize(name);
   const mention = n.match(/^<@([a-z0-9]+)>$/i);
-  const exact = people.filter(p => mention ? String(p.slackUserId || '').toLowerCase() === mention[1] : normalize(p.name) === n);
-  if (exact.length === 1) return exact[0];
-  if (exact.length > 1 || !aliases[n]) return null;
-  const known = people.filter(p => normalize(p.email) === aliases[n]);
-  return known.length === 1 ? known[0] : null;
+  const mappings = new Map(buildNameMappings(people, overrides).map(row => [row.id, row]));
+  const exact = people.filter(p => {
+    const row = mappings.get(String(p._id));
+    return mention ? String(p.slackUserId || '').toLowerCase() === mention[1] :
+      n && (normalize(p.name) === n || normalize(row.zohoName) === n);
+  });
+  if (exact.length !== 1) return null;
+  const person = exact[0], row = mappings.get(String(person._id));
+  if (employeeNumber && row.employeeNumber && row.employeeNumber !== employeeNumber) return null;
+  if (employeeNumber && [...mappings.values()].some(other => other.id !== row.id && other.employeeNumber === employeeNumber)) return null;
+  return person;
 }
-export function analyzeMessages(messages, date, people, sourceId = '') {
+export function analyzeMessages(messages, date, people, sourceId = '', overrides = []) {
   const candidates = new Map(), matched = new Map(), unmatched = new Set();
   for (const message of messages) {
     const source = sourceOf(message);
@@ -49,8 +112,8 @@ export function analyzeMessages(messages, date, people, sourceId = '') {
     candidate.names = [...new Set([...candidate.names, ...lines.map(l => l.name)])];
     candidates.set(source, candidate);
     if (!sourceId || source !== sourceId) continue;
-    for (const { name } of lines) {
-      const person = matchPerson(name, people);
+    for (const { name, employeeNumber } of lines) {
+      const person = matchPerson(name, people, overrides, employeeNumber);
       if (person) matched.set(String(person._id), { id: String(person._id), name: person.name });
       else unmatched.add(name);
     }
@@ -95,25 +158,36 @@ export async function saveLeaveSettings(models, value) {
   // Require an actual successful history read before enabling or changing the source.
   const previous = await getLeaveSettings(models);
   if (settings.enabled && (!previous.enabled || previous.sourceId !== settings.sourceId || previous.channelId !== settings.channelId)) {
-    const preview = await previewLeave(settings);
+    const preview = await previewLeave(models, settings);
     if (!preview.sources.some(s => s.id === settings.sourceId)) throw new HttpError(400, 'Preview a real Zoho leave message from today and select its sender before enabling.');
   }
   await models.AutoLeaveSetting.updateOne({ _id: settingsId }, { $set: settings }, { upsert: true });
   return leaveSettingsView(models);
 }
 const activePeople = () => User.find({ active: true, deletedAt: null }).select('name email +slackUserId').lean();
-export async function previewLeave(settings, now = new Date()) {
+async function storedMappings(models) {
+  const doc = await models.AutoLeaveSetting.findById(settingsId).select('nameMappings').lean();
+  return doc?.nameMappings || [];
+}
+export async function saveLeaveNameMappings(models, value) {
+  const [people, previous] = await Promise.all([activePeople(), storedMappings(models)]);
+  const nameMappings = validateNameMappings(value, people, previous);
+  await models.AutoLeaveSetting.updateOne({ _id: settingsId }, { $set: { nameMappings } }, { upsert: true });
+  return { nameMappings: buildNameMappings(people, nameMappings) };
+}
+export async function previewLeave(models, settings, now = new Date()) {
   const { date } = clock(now);
-  const [messages, people] = await Promise.all([readLeaveMessages(settings.channelId, date, now), activePeople()]);
-  return { date, ...analyzeMessages(messages, date, people, settings.sourceId) };
+  const [messages, people, mappings] = await Promise.all([readLeaveMessages(settings.channelId, date, now), activePeople(), storedMappings(models)]);
+  return { date, ...analyzeMessages(messages, date, people, settings.sourceId, mappings) };
 }
 export async function leaveSettingsView(models, now = new Date()) {
   const { date } = clock(now);
-  const [settings, today, lastSuccess] = await Promise.all([
+  const [settings, today, lastSuccess, people, mappings] = await Promise.all([
     getLeaveSettings(models), models.AutoLeaveRun.findById(date).lean(),
     models.AutoLeaveRun.findOne({ lastSuccessAt: { $exists: true } }).sort({ lastSuccessAt: -1 }).select('lastSuccessAt').lean(),
+    activePeople(), storedMappings(models),
   ]);
-  return { settings, date, today, lastSuccessAt: lastSuccess?.lastSuccessAt, tokenConfigured: !!process.env.DAILY_WORK_SLACK_TOKEN };
+  return { settings, date, today, nameMappings: buildNameMappings(people, mappings), lastSuccessAt: lastSuccess?.lastSuccessAt, tokenConfigured: !!process.env.DAILY_WORK_SLACK_TOKEN };
 }
 export function scheduledLeaveSlot(settings, time) {
   if (!settings.enabled || !settings.sourceId) return null;
@@ -141,7 +215,7 @@ export async function syncLeave(models, settings, now = new Date(), slot = 'manu
   try { await models.AutoLeaveRun.findOneAndUpdate(filter, update, { upsert: true, new: true, setDefaultsOnInsert: false }); }
   catch (error) { if (error.code === 11000) return leaveSettingsView(models, now); throw error; }
   try {
-    const preview = await previewLeave(settings, now);
+    const preview = await previewLeave(models, settings, now);
     if (clock().date !== date) throw new Error('IST date changed during the scan; retry on the current date.');
     await models.Leave.db.transaction(async session => {
       const run = await models.AutoLeaveRun.findOne({ _id: date, runId }).session(session).lean();

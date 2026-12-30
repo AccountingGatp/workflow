@@ -16,6 +16,12 @@ function LeaveEditor({ initial }) {
   const [view, setView] = useState(initial);
   const [draft, setDraft] = useState(initial.settings);
   const [preview, setPreview] = useState(null);
+  const [mappingRows, setMappingRows] = useState(initial.nameMappings || []);
+  const [mappingOpen, setMappingOpen] = useState(false);
+  const [mappingSearch, setMappingSearch] = useState('');
+  const mappingChanged = JSON.stringify(mappingRows) !== JSON.stringify(view.nameMappings || []);
+  const visibleMappings = mappingRows.filter(row => [row.name,row.email,row.zohoName,row.employeeNumber].join(' ').toLowerCase().includes(mappingSearch.trim().toLowerCase()));
+  const editMapping = (id, key, value) => setMappingRows(rows=>rows.map(row=>row.id===id?{...row,[key]:value}:row));
   const [busy, setBusy] = useState('');
   const [error, setError] = useState(null);
   const toast = useToast();
@@ -28,7 +34,15 @@ function LeaveEditor({ initial }) {
   async function action(kind) {
     setBusy(kind); setError(null);
     try {
-      if (kind === 'preview') {
+      if (kind === 'mappings') {
+        const original = new Map((view.nameMappings || []).map(row=>[row.id,row]));
+        const mappings = mappingRows.filter(row=>JSON.stringify(row)!==JSON.stringify(original.get(row.id))).map(({id,zohoName,employeeNumber})=>({id,zohoName,employeeNumber}));
+        const result = await api(endpoint + '/name-mappings', {method:'PUT',body:{mappings}});
+        setMappingRows(result.nameMappings);
+        setView(v=>({...v,nameMappings:result.nameMappings}));
+        setPreview(null);
+        toast('Employee name mappings saved.');
+      } else if (kind === 'preview') {
         const result = await api(endpoint + '/preview', { method:'POST', body:draft });
         setPreview(result);
         if (!result.sources.length) toast('No matching Zoho leave messages found today.');
@@ -36,6 +50,7 @@ function LeaveEditor({ initial }) {
         const result = kind === 'save' ? await api(endpoint,{method:'PUT',body:draft}) :
           kind === 'sync' ? await api(endpoint + '/sync',{method:'POST',body:{}}) : await api(endpoint);
         setView(result);
+        if (!mappingChanged) setMappingRows(result.nameMappings || []);
         if (kind === 'save') {setDraft(result.settings); toast('Automatic leave settings saved.');}
         if (kind === 'sync') toast(result.today?.state === 'success' ? 'Leave sync completed.' : 'See sync status for details.');
       }
@@ -69,6 +84,23 @@ function LeaveEditor({ initial }) {
       {preview.sources.length ? preview.sources.map(s=><div key={s.id}><strong>{s.name}</strong> · {s.count} leave notice(s)<div className="small muted">{s.names.join(', ')}</div></div>) : <span className="small muted">No matching notices today. Nothing has been changed.</span>}
       {preview.unmatched.length>0 && <div>Unmatched: {preview.unmatched.join(', ')}</div>}
     </div>}
+    <div className="stack" style={{borderTop:'1px solid var(--border)',paddingTop:12}}>
+      <div className="row-wrap">
+        <div><strong>Employee name mapping</strong><div className="small muted">{mappingRows.filter(row=>row.zohoName).length} of {mappingRows.length} active accounts have a Zoho name. Employee IDs are optional.</div></div>
+        <div className="spacer"/><button className="btn btn-sm" onClick={()=>setMappingOpen(v=>!v)} aria-expanded={mappingOpen}>{mappingOpen?'Hide mappings':'Manage mappings'}</button>
+      </div>
+      {mappingOpen && <>
+        <input type="search" className="input" aria-label="Search employee mappings" placeholder="Search employee or Zoho name" value={mappingSearch} onChange={e=>setMappingSearch(e.target.value)}/>
+        <div style={{maxHeight:360,overflow:'auto'}}>
+          <table className="table"><thead><tr><th>Workflow account</th><th>Exact Zoho name</th><th>Zoho employee ID</th></tr></thead>
+          <tbody>{visibleMappings.map(row=><tr key={row.id}><td><strong>{row.name}</strong><div className="small muted">{row.email}</div></td>
+            <td><input className="input" aria-label={'Zoho name for '+row.name} placeholder="Enter full name" maxLength={120} value={row.zohoName} onChange={e=>editMapping(row.id,'zohoName',e.target.value)} disabled={!!busy}/></td>
+            <td><input className="input" aria-label={'Zoho employee ID for '+row.name} placeholder="Optional" inputMode="numeric" maxLength={12} value={row.employeeNumber} onChange={e=>editMapping(row.id,'employeeNumber',e.target.value)} disabled={!!busy}/></td></tr>)}</tbody></table>
+        </div>
+        <div className="row-wrap"><span className="small muted">Exact names only. Conflicting aliases or employee IDs are rejected. Saving mappings does not enable leave sync.</span><div className="spacer"/>
+          <button className="btn btn-primary btn-sm" disabled={!!busy || !mappingChanged} onClick={()=>action('mappings')}>{busy==='mappings'?'Saving…':'Save mappings'}</button></div>
+      </>}
+    </div>
     <div className="grid grid-2">
       <div><span className="small muted">Last successful sync</span><div>{stamp(view.lastSuccessAt)}</div></div>
       <div><span className="small muted">Today's sync · {view.date}</span><div>{view.today?.state || 'Not run yet'}{view.today?.lastAttemptAt ? ' · '+stamp(view.today.lastAttemptAt):''}</div></div>
