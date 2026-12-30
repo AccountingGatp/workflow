@@ -83,6 +83,18 @@ test('isolated daily work, scoped catalog and reports, Slack threads and schedul
     const [owner, lead, employee, other, manager] = await Promise.all([
       person('owner', 'super_admin'), person('Simran', 'admin'), person('employee', 'employee'), person('other', 'employee'), person('manager', 'manager'),
     ]);
+    // Holiday changes are Super Admin only and never alter employee leave records.
+    const holidayPath = '/settings/holidays';
+    assert.equal((await request(owner, holidayPath)).holidays.length, 7);
+    await request(employee, holidayPath, 'GET', undefined, 403);
+    await request(lead, holidayPath + '/2027-01-02', 'PUT', { name: 'Denied' }, 403);
+    await request(owner, holidayPath + '/2027-02-30', 'PUT', { name: 'Invalid' }, 400);
+    const addedHoliday = await request(owner, holidayPath + '/2027-01-02', 'PUT', { name: 'Office closed' });
+    assert.equal(addedHoliday.holidays.length, 8);
+    assert.equal((await request(employee, '/missing/2027-01-02')).holiday.name, 'Office closed');
+    assert.equal((await request(owner, holidayPath + '/2027-01-02', 'DELETE')).holidays.length, 7);
+    // Legacy date-relative fixtures run on any date, including a configured holiday.
+    for (const h of (await request(owner, holidayPath)).holidays) await request(owner, holidayPath + '/' + h.date, 'DELETE');
     assert.deepEqual(await request(employee, '/settings/mail'), { enabled: true });
     await request(employee, '/settings/mail', 'PUT', { enabled: false }, 403);
     await request(owner, '/settings/mail', 'PUT', { enabled: 'false' }, 400);

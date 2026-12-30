@@ -3,6 +3,7 @@ import { projectWorkflowStatuses } from './workflow-links.js';
 import { roster } from './access.js';
 import { clock, shiftDate } from './dates.js';
 import { leaveDates } from './leave.js';
+import { holidayCalendar, holidayDates } from './holidays.js';
 import { dailySubmissionText, firstSlackDelivery, postSlack, retrySlack, slackConfigured, slackPerson, statusReminderText } from './slack.js';
 import { loadEntryAutomation } from '../services/task-automation.js';
 import { statusReminders, validTime } from './settings.js';
@@ -32,6 +33,8 @@ const eligible = (member, date, leave, enrolledOnly = true) =>
   (!enrolledOnly || member.enrolled) && (!member.reportFrom || member.reportFrom <= date) && !leave.has(`${member.id}:${date}`);
 
 export async function missingSubmissions(models, date, { at = '23:59', shift, scope, enrolledOnly = true } = {}) {
+  const [holiday] = await holidayCalendar(models, date);
+  if (holiday) return { expected: 0, missing: [], holiday };
   const roleFilter = (member) => reportRole(member) || (shift === 'morning' && member.role === 'hr');
   const { members, entries, leave } = await attendance(models, date, date, scope, roleFilter);
   const expected = members.filter((member) => eligible(member, date, leave, enrolledOnly) &&
@@ -41,7 +44,8 @@ export async function missingSubmissions(models, date, { at = '23:59', shift, sc
   return { expected: expected.length, missing: expected.filter((member) => !submitted.has(member.id)) };
 }
 
-export function missingSubmissionText({ expected, missing }, date, shift) {
+export function missingSubmissionText({ expected, missing, holiday }, date, shift) {
+  if (holiday) return 'Company holiday — no submissions required.';
   const heading = [':clipboard: *List of employees who haven’t submitted their tasks*',
     `:date: Date: ${date}`, ...(shift ? [`:alarm_clock: ${shiftLabel[shift]} IST reminder`] : [])];
   if (!expected) return [...heading, '', 'No employees were expected to submit at this check.'].join('\n');
@@ -66,14 +70,14 @@ const missingText = async (models, date, shift) =>
 
 async function weeklyText(models, date) {
   const from = shiftDate(date, -4);
-  const { members, entries, leave } = await attendance(models, from, date);
+  const [{ members, entries, leave }, holidays] = await Promise.all([attendance(models, from, date), holidayDates(models, from, date)]);
   const byMember = new Map(members.map((member) => [member.id, member]));
   const late = new Map();
   let onTime = 0;
   let checked = 0;
   for (const entry of entries) {
     const member = byMember.get(entry.memberId);
-    if (!member || !eligible(member, entry.date, leave)) continue;
+    if (!member || holidays.has(entry.date) || !eligible(member, entry.date, leave)) continue;
     const sentAt = firstSlackDelivery(entry);
     if (!sentAt) continue;
     const deadline = member.shiftStart > deadlines[member.shift] ? member.shiftStart : deadlines[member.shift];
@@ -139,28 +143,33 @@ async function sendScheduled(models, key, now, compose) {
   await models.Report.updateOne({ _id: key }, { $set: { state } });
 }
 
+export function reportSchedule(date, weekday, holidays) {
+  const workday = weekday >= 1 && weekday <= 5 && !holidays.has(date);
+  return { morning: workday, afternoon: workday, weekly: weekday === 5, incomplete: !holidays.has(shiftDate(date, -1)) };
+}
+
 export async function runDailyWorkJobs(now = new Date()) {
   if (!slackConfigured()) return;
   const models = await dailyModels();
   const { date, time, weekday } = clock(now);
-  const configured = await statusReminders(models);
+  const [configured, holidays] = await Promise.all([statusReminders(models), holidayDates(models, shiftDate(date, -1), date)]);
   await Promise.all(configured.flatMap((reminder) => {
     const elapsed = (minutes(time) - minutes(reminder.time) + 1440) % 1440;
     if (!reminder.enabled || elapsed >= 25) return [];
     const reminderDate = time < reminder.time ? shiftDate(date, -1) : date;
     const day = dayOf(reminderDate);
-    if (day < 1 || day > 5) return [];
+    if (day < 1 || day > 5 || holidays.has(reminderDate)) return [];
     return sendScheduled(models, `${reminder._id}:${reminderDate}`, now, () => statusReminderText(reminder));
   }));
   await retrySlack(models);
   if (process.env.DAILY_WORK_SLACK_REPORTS === 'false') return;
   const yesterday = shiftDate(date, -1);
-  const workday = weekday >= 1 && weekday <= 5;
+  const scheduled = reportSchedule(date, weekday, holidays);
   const jobs = [
-    ['morning', '10:00', workday, () => missingText(models, date, 'morning')],
-    ['afternoon', '15:30', workday, () => missingText(models, date, 'afternoon')],
-    ['weekly', '17:30', weekday === 5, () => weeklyText(models, date)],
-    ['incomplete', '00:00', true, () => incompleteText(models, yesterday)],
+    ['morning', '10:00', scheduled.morning, () => missingText(models, date, 'morning')],
+    ['afternoon', '15:30', scheduled.afternoon, () => missingText(models, date, 'afternoon')],
+    ['weekly', '17:30', scheduled.weekly, () => weeklyText(models, date)],
+    ['incomplete', '00:00', scheduled.incomplete, () => incompleteText(models, yesterday)],
   ];
   await Promise.all(jobs.filter(([, at, enabled]) => enabled && withinWindow(time, at))
     .map(([key, , , compose]) => sendScheduled(models, `${key}:${date}`, now, compose)));

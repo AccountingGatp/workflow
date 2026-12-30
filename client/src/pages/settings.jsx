@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Bell, Clock, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { Bell, CalendarDays, Clock, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { api, useApi, useToast } from '../lib.jsx';
 import { Badge, Empty, ErrorBox, Modal, PageHead, Skeleton } from '../ui.jsx';
 
@@ -182,6 +182,72 @@ function ShortfallSettings() {
   </section>;
 }
 
+const holidayEndpoint = '/daily-work/settings/holidays';
+const holidayDateLabel = new Intl.DateTimeFormat('en-IN', { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric', weekday: 'short' });
+
+function HolidaySettings() {
+  const { data, error, loading, reload } = useApi(holidayEndpoint);
+  const [saved, setSaved] = useState(null);
+  const [editing, setEditing] = useState(null);
+  const [removing, setRemoving] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState(null);
+  const [search, setSearch] = useState('');
+  const toast = useToast();
+  const rows = (saved || data)?.holidays || [];
+  const shown = rows.filter(h => (h.name + ' ' + h.date + ' ' + holidayDateLabel.format(new Date(h.date))).toLowerCase().includes(search.toLowerCase().trim()));
+  const close = () => { if (!busy) { setEditing(null); setRemoving(null); setActionError(null); } };
+  const open = (holiday) => { setActionError(null); setEditing(holiday ? {...holiday, originalDate: holiday.date} : {date:'', name:''}); };
+  async function submit(event) {
+    event.preventDefault();
+    if (!editing.name.trim() || !editing.date || busy) return;
+    if (!editing.originalDate && rows.some(h => h.date === editing.date)) { setActionError(new Error('A holiday already exists on this date. Edit it instead.')); return; }
+    setBusy(true); setActionError(null);
+    try {
+      setSaved(await api(holidayEndpoint + '/' + editing.date, {method:'PUT', body:{name:editing.name}}));
+      setEditing(null); toast('Holiday saved.');
+    } catch (e) { setActionError(e); } finally { setBusy(false); }
+  }
+  async function remove() {
+    setBusy(true); setActionError(null);
+    try {
+      setSaved(await api(holidayEndpoint + '/' + removing.date, {method:'DELETE'}));
+      setRemoving(null); toast('Holiday removed.');
+    } catch(e) { setActionError(e); } finally { setBusy(false); }
+  }
+  return <section className="card card-pad stack" style={{marginBottom:20}} aria-labelledby="holiday-settings">
+    <div className="row-wrap reminder-section-head">
+      <div><h2 id="holiday-settings" className="row"><CalendarDays size={18}/> Company holidays</h2>
+        <p className="small muted">All shifts, India Standard Time. Holidays pause submission and status reminders; client deadline reminders remain active.</p></div>
+      <button className="btn btn-primary" disabled={loading || !!error} onClick={()=>open(null)}><Plus size={16}/> Add holiday</button>
+    </div>
+    <ErrorBox error={error}/>
+    <div className="row-wrap">
+      <input className="input" type="search" aria-label="Search holidays" placeholder="Search name or date" value={search} onChange={e=>setSearch(e.target.value)}/>
+      <span className="small muted">{shown.length} of {rows.length} holidays</span><div className="spacer"/>
+      <button className="btn btn-sm" onClick={()=>{setSaved(null);reload();}}><RefreshCw size={14}/> Refresh</button>
+    </div>
+    {loading ? <Skeleton rows={2}/> : shown.length ? <div className="table-wrap" style={{maxHeight:360,overflow:'auto'}}><table>
+      <thead><tr><th>Holiday</th><th>Date</th><th>Applies to</th><th>Actions</th></tr></thead>
+      <tbody>{shown.map(h=><tr key={h.date}><td><strong>{h.name}</strong></td><td>{holidayDateLabel.format(new Date(h.date))}</td><td>All shifts</td>
+        <td><div className="row-wrap"><button className="btn btn-sm" aria-label={'Edit '+h.name} onClick={()=>open(h)}><Pencil size={14}/> Edit</button>
+          <button className="btn btn-danger btn-sm" aria-label={'Remove '+h.name} onClick={()=>{setActionError(null);setRemoving(h);}}><Trash2 size={14}/> Remove</button></div></td></tr>)}</tbody>
+    </table></div> : <Empty icon={CalendarDays} title={search?'No matching holidays':'No holidays'}/>}
+    {editing && <Modal title={editing.originalDate?'Edit holiday':'Add holiday'} onClose={close} footer={<>
+      <button className="btn" disabled={busy} onClick={close}>Cancel</button><button className="btn btn-primary" type="submit" form="holiday-editor" disabled={busy || !editing.date || !editing.name.trim()}>{busy?'Saving…':'Save holiday'}</button>
+    </>}>
+      <form className="stack" id="holiday-editor" onSubmit={submit}><ErrorBox error={actionError}/>
+        <label className="field">Holiday name<input autoFocus required maxLength={100} className="input" value={editing.name} disabled={busy} onChange={e=>setEditing(v=>({...v,name:e.target.value}))}/></label>
+        <label className="field">Date (IST)<input type="date" required className="input" value={editing.date} disabled={busy || !!editing.originalDate} onChange={e=>setEditing(v=>({...v,date:e.target.value}))}/></label>
+        {editing.originalDate && <p className="small muted">To change the date, remove this entry and add the correct date.</p>}
+      </form>
+    </Modal>}
+    {removing && <Modal title="Remove holiday?" onClose={close} footer={<>
+      <button className="btn" disabled={busy} onClick={close}>Cancel</button><button className="btn btn-danger" disabled={busy} onClick={remove}>{busy?'Removing…':'Remove holiday'}</button>
+    </>}><div className="stack"><p><strong>{removing.name}</strong> on {holidayDateLabel.format(new Date(removing.date))} will become a regular calendar day. Existing work history is not changed.</p><ErrorBox error={actionError}/></div></Modal>}
+  </section>;
+}
+
 export default function Settings({ mail, saveMail }) {
   const { data, error, loading, reload } = useApi(path);
   const [saved, setSaved] = useState(null);
@@ -212,6 +278,7 @@ export default function Settings({ mail, saveMail }) {
     <ProjectAccessSettings />
     <MailSettings mail={mail} saveMail={saveMail} />
     <ShortfallSettings />
+    <HolidaySettings />
     <section className="stack" aria-labelledby="slack-reminders">
       <div className="row-wrap reminder-section-head">
         <div><h2 id="slack-reminders">Slack reminders</h2>

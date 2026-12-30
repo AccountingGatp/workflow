@@ -160,6 +160,10 @@ const shortfallSettingSchema = new Schema({
   excludeManagement: { type: Boolean, required: true },
 }, timestamps);
 
+const holidaySchema = new Schema({
+  _id: String, name: { type: String, maxlength: 100 }, deleted: { type: Boolean, default: false },
+}, timestamps);
+
 const budgetRevisionSchema = new Schema({ _id: String, revision: Number });
 const catalogInitialization = new WeakMap();
 
@@ -193,6 +197,7 @@ export async function dailyModels() {
     BudgetRevision: model('DailyBudgetRevision', budgetRevisionSchema, 'budget_revisions'),
     Member: model('DailyMember', memberSchema, 'members'),
     Leave: model('DailyLeave', leaveSchema, 'leave'),
+    Holiday: model('DailyHoliday', holidaySchema, 'holidays'),
     Submission: model('DailySubmission', submissionSchema, 'daily_submissions'),
     PlannedWork: model('DailyPlannedWork', plannedWorkSchema, 'planned_work'),
     DistributionSlack: model('DistributionSlack', distributionSlackSchema, 'distribution_slack_deliveries'),

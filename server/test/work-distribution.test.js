@@ -8,6 +8,7 @@ import { JWT_SECRET } from '../src/middleware/auth.js';
 import { Client, ClientAssignment, ClientProject, ClientPermission, ProjectWorkItem, User } from '../src/models/index.js';
 import { dailyModels } from '../src/daily-work/models.js';
 import { clock, shiftDate } from '../src/daily-work/dates.js';
+import { holidayCalendar, removeHoliday } from '../src/daily-work/holidays.js';
 import { attachPlan, assignmentText, planDate, planHours, planKey, nextDue, scheduleSpec, plansForDay } from '../src/daily-work/planning.js';
 import { groupDistributionEntries, deliverSubmission } from '../src/daily-work/slack.js';
 import { shortfallDefaults, parseShortfallSettings, shortfallNotice, loadShortfallNotice } from '../src/daily-work/settings.js';
@@ -56,7 +57,7 @@ test('future preview calculates upcoming recurring occurrences without writing',
   const later={...base,_id:'later',date,workItemId:'future'};
   const query=rows=>({sort(){return this},select(){return this},session(){return this},async lean(){return rows}});
   const models={PlannedWork:{find:()=>query([active,completed,later]),findById:()=>query(null),findOneAndUpdate(){throw new Error('Future preview must not write');}},Submission:{find:()=>query([])}};
-  const rows=await plansForDay(models,'m',date,['p']);
+  const rows=await plansForDay(models,'m',date,['p'],null,{holidays:new Set()});
   assert.ok(rows.some(p=>p._id==='active'&&p.carriedForward));
   assert.ok(rows.some(p=>p._id==='later'));
   assert.ok(rows.some(p=>p.seriesId==='root'&&p.date===date&&p.preview));
@@ -184,6 +185,8 @@ test('dated assignments remain separate until employee submits, honour access an
     const second=await ProjectWorkItem.create({client:client._id,project:project._id,title:'Other task',frequency:'As needed'});
     let date=clock().date; if (new Date(date).getUTCDay()===0) date=shiftDate(date,1);
     const models=await dailyModels();
+    // These legacy fixtures are date-relative and independent of the holiday calendar.
+    for (const h of await holidayCalendar(models)) await removeHoliday(models,h.date);
     const root=`/work-distribution/projects/${project._id}`;
     await request(employee,root,'GET',undefined,403); await request(hr,root,'GET',undefined,403);
     const options=await request(manager,root+`?from=${date}`); assert.equal(options.tasks.length,2); assert.ok(options.people.some(p=>p._id===String(employee._id)));

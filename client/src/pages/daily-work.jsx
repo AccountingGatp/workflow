@@ -782,6 +782,7 @@ function Missing({ date, preview }) {
   if (!data) return <Empty title="Choose today or an earlier date" />;
   return <div className="card daily-card stack">
     <h2>Missing Report</h2>
+    {data.holiday && <p className="form-note">{data.holiday.name} — company holiday. No submissions required.</p>}
     <p className="muted">{data.missing.length} of {data.expected} expected employees have yet to submit.</p>
     {!data.expected ? <Empty title="No submissions expected" /> :
       !data.missing.length ? <Empty title="All expected employees submitted" /> :
@@ -851,12 +852,12 @@ export default function DailyWork() {
       <ErrorBox error={preview.error} />
       {preview.loading ? <p role="status" className="small muted">Checking submissions…</p> : preview.data && <>
         <p className="small muted">
-          {!preview.data.expected ? 'No staff to check yet.'
+          {preview.data.holiday ? preview.data.holiday.name + ' — company holiday. No submissions required.' : !preview.data.expected ? 'No staff to check yet.'
             : preview.data.missing.length
               ? `${preview.data.missing.length} haven’t submitted`
               : 'Everyone has submitted.'}
         </p>
-        {!preview.data.slackEnabled && <p className="small muted">Slack is not configured.</p>}
+        {!preview.data.holiday && !preview.data.slackEnabled && <p className="small muted">Slack is not configured.</p>}
         {!!preview.data.missing.length && <ul className="missing-slack-names" aria-label="Employees who haven’t submitted">
           {preview.data.missing.map(({ id, name }) => <li key={id}>{name}</li>)}
         </ul>}
@@ -866,6 +867,7 @@ export default function DailyWork() {
       {tabs.map(([id, label]) => <button key={id} type="button" className={`daily-tab ${id === tab ? 'active' : ''}`}
         aria-current={id === tab ? 'page' : undefined} onClick={() => choose(id)}>{label}</button>)}
     </nav>
+    {tab === 'entry' && day.data?.date === date && day.data.holiday && <p className="form-note">{day.data.holiday.name} — company holiday. Work is optional; pending assignments carry forward.</p>}
     {tab === 'entry' && (day.error ? <ErrorBox error={day.error} /> : day.loading || day.data?.date !== date ? <Skeleton /> :
       date > today() ? <section className="card card-pad stack"><div className="row-wrap"><h2>Upcoming assigned work</h2><div className="spacer"/><button className="btn btn-outline btn-sm" onClick={day.reload}>Refresh</button><button className="btn btn-outline btn-sm" onClick={()=>setDate(today())}>Back to today</button></div><p className="small muted">Preview only. Pending work may carry forward; you can log and add your own tasks on the work date.</p><strong>{day.data.plans.length} tasks · {totalHours(day.data.plans)} h planned</strong>{day.data.plans.length ? <div className="table-wrap"><table><thead><tr><th>Project / task</th><th>Assigned by</th><th>Hours</th></tr></thead><tbody>{day.data.plans.map(p=><tr key={p._id}><td><strong>{p.title}</strong><div className="small muted">{p.projectName}{p.carriedForward?' · If still pending':''}</div></td><td>{p.assignedByName}</td><td>{p.hours==null?'Not set':p.hours+' h'}</td></tr>)}</tbody></table></div>:<Empty title="No assigned work for this date"/>}</section> : <EntryEditor key={date} date={date} data={day.data} />)}
     {tab === 'status' && <DailyTaskStatus date={date} readOnly />}
