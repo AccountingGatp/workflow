@@ -3,7 +3,7 @@ import { projectWorkflowStatuses } from './workflow-links.js';
 import { roster } from './access.js';
 import { clock, shiftDate } from './dates.js';
 import { runAutomaticLeave } from './auto-leave.js';
-import { leaveDates } from './leave.js';
+import { leaveDates, expireOpenLeaves } from './leave.js';
 import { holidayCalendar, holidayDates } from './holidays.js';
 import { dailySubmissionText, firstSlackDelivery, postSlack, retrySlack, slackConfigured, slackPerson, statusReminderText } from './slack.js';
 import { loadEntryAutomation } from '../services/task-automation.js';
@@ -150,11 +150,19 @@ export function reportSchedule(date, weekday, holidays) {
 }
 
 export async function runDailyWorkJobs(now = new Date()) {
-  if (!slackConfigured()) return;
+  const { date, time, weekday } = clock(now);
+  const slack = slackConfigured();
+  // Expire legacy open manual leave at 12:30 AM IST, independent of Slack.
+  // The first morning scan is a fallback if the midnight cron was missed.
+  const rollover = (time >= '00:30' && time < '00:55') || time === '08:50';
+  if (!slack && !rollover) return;
   const models = await dailyModels();
+  if (rollover) {
+    try { await expireOpenLeaves(models.Leave, date); } catch (error) { console.error('Leave rollover:', error.message); }
+  }
+  if (!slack) return;
   // Isolate optional leave scanning from existing report delivery.
   try { await runAutomaticLeave(models, now); } catch (error) { console.error('Automatic leave:', error.message); }
-  const { date, time, weekday } = clock(now);
   const [configured, holidays] = await Promise.all([statusReminders(models), holidayDates(models, shiftDate(date, -1), date)]);
   await Promise.all(configured.flatMap((reminder) => {
     const elapsed = (minutes(time) - minutes(reminder.time) + 1440) % 1440;
@@ -177,3 +185,4 @@ export async function runDailyWorkJobs(now = new Date()) {
   await Promise.all(jobs.filter(([, at, enabled]) => enabled && withinWindow(time, at))
     .map(([key, , , compose]) => sendScheduled(models, `${key}:${date}`, now, compose)));
 }
+
