@@ -27,3 +27,10 @@ export function shiftDate(date, days) {
   shifted.setUTCDate(shifted.getUTCDate() + days);
   return shifted.toISOString().slice(0, 10);
 }
+
+
+// Availability keeps yesterday's leave until the 12:30 AM IST rollover.
+export function leaveAvailabilityDate(now = new Date()) {
+  const { date, time } = clock(now);
+  return time < '00:30' ? shiftDate(date, -1) : date;
+}
