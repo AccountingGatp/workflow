@@ -61,7 +61,7 @@ function LeaveEditor({ initial }) {
   return <section className="card card-pad stack" aria-labelledby="automatic-leave-settings">
     <div className="row-wrap reminder-section-head">
       <div><h2 id="automatic-leave-settings" className="row"><CalendarDays size={18}/> Automatic leave detection</h2>
-        <p className="small muted">{view.settings.time} IST · {view.settings.sourceId?'Trusted sender configured':'Trusted sender not selected'} · {mappingRows.filter(row=>row.zohoName).length} mapped accounts</p></div>
+        <p className="small muted">8:50 AM, 9:20 AM, 9:55 AM IST · {view.settings.sourceId?'Trusted sender configured':'Trusted sender not selected'} · {mappingRows.filter(row=>row.zohoName).length} mapped accounts</p></div>
       <div className="row-wrap"><Badge cls={view.settings.enabled?'b-success':''}>{view.settings.enabled?'Enabled':'Disabled'}</Badge>
       <button className="btn btn-sm" disabled={!!busy} aria-expanded={expanded} onClick={()=>expanded?close():setExpanded(true)}><Pencil size={14}/> {expanded?'Close editor':'Edit'}</button></div>
     </div>
@@ -71,7 +71,7 @@ function LeaveEditor({ initial }) {
     {!view.tokenConfigured && <p className="form-note">The Workflow Slack token is not configured.</p>}
     <div className="grid grid-2">
       <label className="field">Slack #general channel ID<input className="input" value={draft.channelId} onChange={e=>set('channelId',e.target.value.trim())} disabled={!!busy}/></label>
-      <label className="field">Read time (IST)<input className="input" type="time" step={300} min="08:45" max="09:35" value={draft.time} onChange={e=>set('time',e.target.value)} disabled={!!busy}/></label>
+      <label className="field">Read times (IST)<span>8:50 AM, 9:20 AM, 9:55 AM</span></label>
       <div className="field"><label htmlFor="trusted-zoho-sender">Trusted Zoho sender</label><div className="row-wrap">
         <select id="trusted-zoho-sender" className="input" value={draft.sourceId} onChange={e=>set('sourceId',e.target.value)} disabled={!!busy || !options.length}>
           <option value="">{options.length?'Choose the verified sender':'Preview required'}</option>{options.map(s=><option key={s.id} value={s.id}>{s.name} ({s.id})</option>)}</select>
@@ -79,7 +79,7 @@ function LeaveEditor({ initial }) {
       </div><span className="small muted">{!preview && !draft.sourceId?'Use Find sender to read Slack and discover the Zoho Flow app.':preview && !options.length?'Slack was checked, but no matching Zoho leave notice was found today.':options.length && !draft.sourceId?'Select the verified Zoho Flow sender, then save settings.':'Only messages from the selected app will be processed.'}</span></div>
       <label className="row"><input type="checkbox" role="switch" checked={draft.enabled} disabled={!!busy || !draft.sourceId} onChange={e=>set('enabled',e.target.checked)}/> Enable automatic leave</label>
     </div>
-    <p className="small muted">A second read runs ten minutes later, before the 10 AM report. If nobody is on leave today, the sender list may be empty. Unmatched names require manual review.</p>
+    <p className="small muted">Automatic scans run exactly three times daily at 8:50 AM, 9:20 AM and 9:55 AM IST. No scheduled Slack reads follow the final scan. Availability resets at 12:30 AM IST. Unmatched names require manual review.</p>
     <div className="row-wrap">
       <button className="btn btn-primary" disabled={!!busy || !changed} onClick={()=>action('save')}>{busy==='save'?'Saving…':'Save settings'}</button>
       <button className="btn" disabled={!!busy} onClick={close}>Cancel</button>
@@ -121,3 +121,4 @@ function LeaveEditor({ initial }) {
     </>}
   </section>;
 }
+
