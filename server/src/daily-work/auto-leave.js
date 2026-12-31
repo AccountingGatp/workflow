@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { HttpError } from '../middleware/auth.js';
 import { User } from '../models/index.js';
-import { clock } from './dates.js';
+import { clock, dateValue } from './dates.js';
 import { leaveOverlap } from './leave.js';
 
 const settingsId = 'slack-auto-leave';
@@ -93,7 +93,20 @@ export function parseLeaveLines(text, date) {
   const clean = String(text || '').replace(/\u00a0/g, ' ').replace(/\*/g, '');
   for (const line of clean.split(/\r?\n/)) {
     const match = line.trim().match(/^Hey Team!\s*just a quick reminder that\s+(.+?)\s+(\d+)\s+is on leave for the\s+today\s*\(\s*(\d{2}-\d{2}-\d{4})\s*\)\s*\.?$/i);
-    if (match && match[3] === expected && match[1].length <= 120) matches.push({ name: match[1].trim(), employeeNumber: match[2] });
+    if (match && match[3] === expected && match[1].length <= 120) {
+      matches.push({ name: match[1].trim(), employeeNumber: match[2] });
+      continue;
+    }
+    // Late Zoho application notices describe the leave date separately from the
+    // submission date. Only apply the date covered by the actual leave period.
+    const application = line.trim().match(/^Hey Team!\s*just a quick reminder that\s+(.+?)\s+(\d+)\s+submitted\s+(?:her|his|their)\s+leave application on\s+(\d{2}-\d{2}-\d{4})\s+for the period\s+(\d{2}-\d{2}-\d{4})(?:\s+(?:to|-)\s+(\d{2}-\d{2}-\d{4}))?\s*\.?$/i);
+    if (!application || application[1].length > 120) continue;
+    try {
+      const iso = value => dateValue(value.split('-').reverse().join('-'));
+      iso(application[3]);
+      const from = iso(application[4]), through = iso(application[5] || application[4]);
+      if (from <= date && date <= through) matches.push({ name: application[1].trim(), employeeNumber: application[2] });
+    } catch { /* Invalid calendar dates are not leave notices. */ }
   }
   return matches;
 }
@@ -162,14 +175,14 @@ export async function readLeaveMessages(channelId, date, now = new Date(), reque
   throw new HttpError(502, 'Too many Slack messages to safely complete the scan. No leave was changed.');
 }
 export async function getLeaveSettings(models) {
-  return { ...defaults, ...(await models.AutoLeaveSetting.findById(settingsId).select('enabled channelId sourceId time -_id').lean()) };
+  return { ...defaults, ...(await models.AutoLeaveSetting.findById(settingsId).select('enabled channelId sourceId time -_id').lean()), time: defaults.time };
 }
 export function validateLeaveSettings(value) {
   const { enabled, channelId, sourceId, time } = value || {};
   if (typeof enabled !== 'boolean' || !channelPattern.test(channelId || '') || (sourceId && !sourcePattern.test(sourceId)) || (enabled && !sourcePattern.test(sourceId || '')) || !/^\d{2}:\d{2}$/.test(time || '') || Number(time.slice(3)) > 59 || minute(time) < 8*60+45 || minute(time) > 9*60+35 || minute(time)%5 !== 0) {
     throw new HttpError(400, 'Choose a channel, verified Zoho sender, and a time between 8:45 and 9:35 AM IST in 5-minute steps.');
   }
-  return { enabled, channelId, sourceId: sourceId || '', time };
+  return { enabled, channelId, sourceId: sourceId || '', time: defaults.time };
 }
 export async function saveLeaveSettings(models, value) {
   const settings = validateLeaveSettings(value);
@@ -207,11 +220,10 @@ export async function leaveSettingsView(models, now = new Date()) {
   ]);
   return { settings, date, today, nameMappings: buildNameMappings(people, mappings), lastSuccessAt: lastSuccess?.lastSuccessAt, tokenConfigured: !!process.env.DAILY_WORK_SLACK_TOKEN };
 }
+// These are fixed IST slots; no catch-up or extra Slack scan outside them.
 export function scheduledLeaveSlot(settings, time) {
   if (!settings.enabled || !settings.sourceId) return null;
-  const elapsed = minute(time) - minute(settings.time);
-  if (elapsed < 0 || time >= '10:00') return null;
-  return elapsed < 10 ? 'first' : 'retry';
+  return ({ '08:50': 'first', '09:20': 'retry', '09:55': 'final' })[time] || null;
 }
 // Leave and the detection ledger are committed in the same database transaction.
 export async function applyDetectedLeave(Leave, date, detected, previous = [], session) {
@@ -252,3 +264,4 @@ export async function runAutomaticLeave(models, now) {
   const slot = scheduledLeaveSlot(settings, clock(now).time);
   if (slot) await syncLeave(models, settings, now, slot);
 }
+
