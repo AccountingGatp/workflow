@@ -4,7 +4,7 @@ import { ah, requireRole, HttpError } from '../middleware/auth.js';
 import { audit, isSuper, ledTeamIds } from '../services/access.js';
 
 import { dailyModels } from '../daily-work/models.js';
-import { clock } from '../daily-work/dates.js';
+import { leaveAvailabilityDate } from '../daily-work/dates.js';
 import { leaveDates, setCurrentLeave } from '../daily-work/leave.js';
 import { dailyReportSettings, parseDailyReport } from '../daily-work/settings.js';
 import { loginEmail } from '../services/email-login.js';
@@ -68,10 +68,10 @@ r.get('/users', ah(async (req, res) => {
   if (includeReport) {
     const legacyIds = users.filter((user) => !user.dailyReport).map((user) => String(user._id));
     const { Member, Leave } = await dailyModels();
-    const { date } = clock();
+    const date = leaveAvailabilityDate();
     const [legacy, leave] = await Promise.all([
       legacyIds.length ? Member.find({ _id: { $in: legacyIds } }).lean() : [],
-      leaveDates(Leave, date),
+      leaveDates(Leave, date, date, { currentAvailability: true }),
     ]);
     const legacyById = new Map(legacy.map((member) => [member._id, member]));
     for (const user of users) {
@@ -100,7 +100,7 @@ export const updatePersonLeave = ah(async (req, res) => {
   if (!person) throw new HttpError(404, 'Active person not found');
   if (req.user.role === 'hr' && isSuper(person)) throw new HttpError(403, 'Only Super Admins can update Super Admin availability');
   const { Leave } = await dailyModels();
-  await setCurrentLeave(Leave, String(person._id), clock().date, onLeave);
+  await setCurrentLeave(Leave, String(person._id), leaveAvailabilityDate(), onLeave);
   res.json({ onLeave });
 });
 
@@ -264,3 +264,4 @@ r.delete('/teams/:id/members/:userId', ah(async (req, res) => {
 }));
 
 export default r;
+
