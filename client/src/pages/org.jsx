@@ -116,6 +116,17 @@ function TeamForm({ team, users, onClose, onSaved }) {
 export function People() {
   const { user: me, can } = useAuth();
   const { data, error, loading, reload } = useApi('/users?dailyReport=1');
+  useEffect(() => {
+    const refresh = () => { if (document.visibilityState === 'visible') reload(); };
+    const timer = window.setInterval(refresh, 5 * 60 * 1000);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [reload]);
   const toast = useToast();
   const [search, setSearch] = useState('');
   const [availability, setAvailability] = useState('all');
@@ -644,3 +655,4 @@ export function Login() {
     </div>
   );
 }
+
