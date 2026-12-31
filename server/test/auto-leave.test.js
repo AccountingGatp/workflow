@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { clock, leaveAvailabilityDate } from '../src/daily-work/dates.js';
+import { leaveDates, expireOpenLeaves, setCurrentLeave } from '../src/daily-work/leave.js';
 import { applyDetectedLeave, parseLeaveLines, analyzeMessages, matchPerson, buildNameMappings, validateNameMappings, scheduledLeaveSlot, validateLeaveSettings, readLeaveMessages, defaults } from '../src/daily-work/auto-leave.js';
 const date = '2026-12-30';
 const now = new Date(date+'T08:50:00+05:30');
@@ -29,15 +31,19 @@ test('ignores human copies, unselected source, incorrect Slack posting date',()=
   assert.deepEqual(analyzeMessages([{ts,text:k},{...message(n),ts:String(Number(ts)-86400)}],date,people,bot).matched,[]);
   assert.deepEqual(analyzeMessages([message(k)],date,people,'').matched,[]);
 });
-test('default disabled; first scan then retry before morning report',()=>{
+test('automatic Slack reads are scheduled at exactly three fixed IST times, with no extra or late slot',()=>{
   assert.equal(scheduledLeaveSlot(defaults,'08:50'),null);
   const settings={...defaults,enabled:true,sourceId:bot};
-  assert.equal(scheduledLeaveSlot(settings,'08:45'),null);
-  assert.equal(scheduledLeaveSlot(settings,'08:50'),'first');
-  assert.equal(scheduledLeaveSlot(settings,'09:00'),'retry');
-  assert.equal(scheduledLeaveSlot(settings,'10:00'),null);
+  const actual=[];
+  for(let i=0;i<1440;i++) {
+    const time=String(Math.floor(i/60)).padStart(2,'0')+':'+String(i%60).padStart(2,'0');
+    const slot=scheduledLeaveSlot(settings,time);
+    if(slot) actual.push([time,slot]);
+  }
+  assert.deepEqual(actual,[['08:50','first'],['09:20','retry'],['09:55','final']]);
+  assert.equal(scheduledLeaveSlot({...settings,time:'09:35'},'08:50'),'first');
   assert.throws(()=>validateLeaveSettings({...settings,sourceId:''}));
-  assert.throws(()=>validateLeaveSettings({...settings,time:'09:55'}));
+  assert.equal(validateLeaveSettings({...settings,time:'09:35'}).time,'08:50');
 });
 test('history is a bounded authenticated read only, with pagination and no Slack post',async()=>{
   const old=process.env.DAILY_WORK_SLACK_TOKEN; process.env.DAILY_WORK_SLACK_TOKEN='mock';
@@ -134,4 +140,59 @@ test('Zoho export IDs cover all 24 matching staff, preserve leading zeros, and n
   assert.equal(matchPerson('Palak Soni',roster,[],'6')?._id,'palak');
   assert.throws(()=>validateNameMappings([{id:'ridhi.j',zohoName:'Ridhi Jain',employeeNumber:'6'}],roster),/Duplicate Zoho employee ID/);
   assert.equal(buildNameMappings(roster,[{id:'palak',zohoName:'Palak Soni',employeeNumber:'600'}]).find(p=>p.id==='palak').employeeNumber,'600');
+});
+
+test('parses both notice formats, matches late applications and uses the leave period', () => {
+  const today = '2027-02-03';
+  const first = 'Hey Team! just a quick reminder that Example Person 201 is on leave for the  today (03-02-2027)';
+  const late = 'Hey Team! just a quick reminder that Sample Person 202 submitted her leave application on 03-02-2027 for the period 03-02-2027';
+  const other = 'Hey Team! just a quick reminder that Test Person 203 submitted his leave application on 03-02-2027 for the period 03-02-2027';
+  const roster = [{_id:'a',name:'Example Person',email:'a@example.test'},{_id:'b',name:'Sample Person',email:'b@example.test'},{_id:'c',name:'Test Person',email:'c@example.test'}];
+  const maps = roster.map((p,i)=>({id:p._id,zohoName:p.name,employeeNumber:String(201+i)}));
+  const messages = [first, late, other].map((text,i) => ({bot_id:bot,text,ts:String(Date.parse(today+'T'+['08:45','08:52','09:07'][i]+':00+05:30')/1000)}));
+  assert.deepEqual(analyzeMessages(messages,today,roster,bot,maps).matched.map(p=>p.id),['a','b','c']);
+  assert.deepEqual(analyzeMessages(messages,'2027-02-04',roster,bot,maps).matched,[]);
+  assert.deepEqual(parseLeaveLines(late.replace('for the period 03-02-2027','for the period 04-02-2027'),today),[]);
+  assert.deepEqual(parseLeaveLines(late.replace('on 03-02-2027','on 02-02-2027'),today),[{name:'Sample Person',employeeNumber:'202'}]);
+  assert.deepEqual(parseLeaveLines(other+' to 05-02-2027','2027-02-04'),[{name:'Test Person',employeeNumber:'203'}]);
+  assert.deepEqual(parseLeaveLines(other+' to 32-02-2027',today),[]);
+  assert.deepEqual(parseLeaveLines(other.replace('submitted','cancelled'),today),[]);
+  assert.deepEqual(analyzeMessages([{...messages[2],bot_id:'B999999999'}],today,roster,bot,maps).matched,[]);
+});
+test('automatic day leave expires at the 12:30 AM IST availability rollover without deleting history', async () => {
+  const records = [
+    {memberId:'automatic',date:'2026-12-31',period:false,source:'slack-zoho'},
+    {memberId:'manual',date:'2026-12-30',period:true,through:null},
+    {memberId:'ended',date:'2026-12-30',period:true,through:'2026-12-31'},
+  ];
+  const Leave = {find: filter => ({select: () => ({lean: async () => {
+    const [single, period] = filter.$or;
+    return records.filter(r => r.period !== true
+      ? r.date >= single.date.$gte && r.date <= single.date.$lte
+      : r.date <= period.date.$lte && (r.through == null || r.through >= period.$or[1].through.$gte));
+  }})})};
+  const before = leaveAvailabilityDate(new Date('2027-01-01T00:29:59+05:30'));
+  const after = leaveAvailabilityDate(new Date('2027-01-01T00:30:00+05:30'));
+  assert.deepEqual([...await leaveDates(Leave,before)].sort(), ['automatic:2026-12-31','ended:2026-12-31','manual:2026-12-31']);
+  assert.deepEqual([...await leaveDates(Leave,after)], ['manual:2027-01-01']);
+  assert.deepEqual([...await leaveDates(Leave,after,after,{currentAvailability:true})], []);
+  assert.equal(records.length,3);
+  assert.ok((await leaveDates(Leave,before,after)).has('automatic:2026-12-31'));
+});
+
+
+test('12:30 AM rollover closes only previous open manual leave, preserving its past dates and current records', async () => {
+  const writes=[];
+  const Leave={updateMany:async (...args)=>writes.push(args), updateOne:async (...args)=>writes.push(args)};
+  await expireOpenLeaves(Leave,'2027-01-01');
+  assert.deepEqual(writes[0],[{period:true,through:null,date:{$lt:'2027-01-01'}},{$set:{through:'2026-12-31'}}]);
+  await setCurrentLeave(Leave,'person','2027-01-01',true);
+  assert.deepEqual(writes[1],[{_id:'person:2027-01-01'},{$setOnInsert:{memberId:'person',date:'2027-01-01',period:false,source:'manual'}},{upsert:true}]);
+});
+
+test('availability does not change at midnight, only at 12:30 AM IST', () => {
+  assert.equal(leaveAvailabilityDate(new Date('2027-01-01T00:00:00+05:30')), '2026-12-31');
+  assert.equal(leaveAvailabilityDate(new Date('2027-01-01T00:29:59+05:30')), '2026-12-31');
+  assert.equal(leaveAvailabilityDate(new Date('2027-01-01T00:30:00+05:30')), '2027-01-01');
+  assert.equal(clock(new Date('2027-01-01T00:00:00+05:30')).date, '2027-01-01'); // reporting date unchanged
 });
